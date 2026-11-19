@@ -51,7 +51,80 @@ static class FgTest
                      $"ms p50/p90: total {P(ts)}  frame in {P(tf)}  model {P(tm)}  warp {P(tw)}   cpu {cpu:F2} ms/frame  alloc {alloc} B/frame";
         Console.WriteLine(msg);
         File.AppendAllText(Path.Combine(dir, "results.txt"), msg + Environment.NewLine);
-        fg.Dispose(); r.Dispose();
+        fg.Dispose();
+        string cap = CaptureCost(r, a, b);
+        Console.WriteLine(cap);
+        File.AppendAllText(Path.Combine(dir, "results.txt"), cap + Environment.NewLine);
+        r.Dispose();
+    }
+
+    // The per-frame CPU work outside frame generation: repeat detection (the old full-copy IsNew next to RepeatCheck, same
+    // decisions asserted) on a noisy repeat, a new frame and a frame that changes only in its last rows; and the direct path
+    // (upload + draw + present, frame generation off). Microseconds per call, p50.
+    static unsafe string CaptureCost(Renderer r, byte[] a, byte[] b)
+    {
+        var rnd = new Random(7);
+        var noisy = (byte[])a.Clone();
+        for (int i = 0; i < noisy.Length; i++) if (rnd.Next(3) == 0) noisy[i] = (byte)Math.Clamp(noisy[i] + rnd.Next(-2, 3), 0, 255);
+        var late = (byte[])a.Clone();
+        for (int i = late.Length * 95 / 100; i < late.Length; i++) late[i] = (byte)(255 - late[i]);
+        byte[]? prev = null;
+        bool Old(ReadOnlySpan<byte> cur)
+        {
+            if (prev != null && prev.Length == cur.Length)
+            {
+                bool same = true;
+                for (int i = 0; i < cur.Length && same; i += 5) same = Math.Abs(cur[i] - prev[i]) <= 6;
+                if (same) return false;
+            }
+            else prev = new byte[cur.Length];
+            cur.CopyTo(prev);
+            return true;
+        }
+        var rc = new RepeatCheck();
+        string Case(byte[] first, byte[] second)
+        {
+            var to = new List<double>(); var tn = new List<double>();
+            for (int k = 0; k < 200; k++)
+            {
+                Old(first); rc.IsNew(first); // reference = first
+                long s0 = Stopwatch.GetTimestamp(); bool o = Old(second); to.Add(Stopwatch.GetElapsedTime(s0).TotalMicroseconds);
+                long s1 = Stopwatch.GetTimestamp(); bool n = rc.IsNew(second); tn.Add(Stopwatch.GetElapsedTime(s1).TotalMicroseconds);
+                if (o != n) throw new InvalidOperationException("RepeatCheck disagrees with the old IsNew");
+                Old(first); rc.IsNew(first); Old(first); rc.IsNew(first);
+            }
+            to.Sort(); tn.Sort();
+            return $"{to[100]:F0}->{tn[100]:F0}";
+        }
+        string rep = Case(a, noisy), nw = Case(a, b), lt = Case(a, late);
+        // edges of the tolerance: one byte anywhere moved by -9..9 (sampled or not), plus a short last frame
+        for (int k = 0; k < 4000; k++)
+        {
+            var f = k % 2 == 0 ? a : noisy;
+            int at = k < 3990 ? rnd.Next(f.Length) : f.Length - 1 - (k - 3990);
+            byte keep = f[at];
+            f[at] = (byte)Math.Clamp(keep + rnd.Next(-9, 10), 0, 255);
+            Old(a); rc.IsNew(a);
+            if (Old(f) != rc.IsNew(f)) throw new InvalidOperationException($"RepeatCheck disagrees at byte {at}");
+            f[at] = keep;
+        }
+        var odd = new byte[1003]; Old(odd); rc.IsNew(odd); odd[1000] = 9;
+        if (Old(odd) != rc.IsNew(odd)) throw new InvalidOperationException("RepeatCheck disagrees on a short frame");
+        var proc = Process.GetCurrentProcess();
+        var td = new List<double>(120);
+        r.SetTarget(320, 180);
+        proc.Refresh(); var cpu0 = proc.TotalProcessorTime; long al0 = GC.GetAllocatedBytesForCurrentThread();
+        for (int k = 0; k < 120; k++)
+        {
+            long s = Stopwatch.GetTimestamp();
+            fixed (byte* p = k % 2 == 0 ? a : b) r.Draw((IntPtr)p, W * 2, W, H, true);
+            td.Add(Stopwatch.GetElapsedTime(s).TotalMicroseconds);
+            Thread.Sleep(16);
+        }
+        long al = (GC.GetAllocatedBytesForCurrentThread() - al0) / 120;
+        proc.Refresh(); double cpu = (proc.TotalProcessorTime - cpu0).TotalMilliseconds / 120;
+        td.Sort();
+        return $"capture us p50 old->new: repeat {rep}  new {nw}  late change {lt}   direct path: draw {td[60]:F0} us  cpu {cpu:F2} ms/frame  alloc {al} B/frame";
     }
 
     // PSNR over RGB, ignoring a 16 px border (clamped edges of the pan are not motion)

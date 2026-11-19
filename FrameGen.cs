@@ -13,6 +13,7 @@ sealed class FrameGen : IDisposable
     readonly FgShare share;
     readonly OrtIoBinding[] bindings = new OrtIoBinding[2]; // [k]: the newest half frame is input k
     double diffAvg = -1;
+    bool queued; // the model for the newest pair is already on the GPU (IsCut queues it before reading the cut sum)
 
     public FrameGen(int adapterIndex)
     {
@@ -35,12 +36,19 @@ sealed class FrameGen : IDisposable
     }
 
     // The renderer's view of the shared textures; Next() flips which half texture the next real frame goes to (the newest)
-    public FgLink Next() { share.Link.Cur ^= 1; return share.Link; }
+    public FgLink Next() { queued = false; share.Link.Cur ^= 1; return share.Link; }
     public FgLink Flow => share.Link;
     public FgLink Mask => share.Link;
 
-    // Queues the model after the renderer's last frame and returns once submitted; Renderer.Interpolate waits for it on the GPU
+    // Queues the model after the renderer's last frame and returns once submitted; Renderer.Interpolate waits for it on the GPU.
+    // A no-op when IsCut already queued it for this pair.
     public void Run()
+    {
+        if (queued) { queued = false; return; }
+        Queue();
+    }
+
+    void Queue()
     {
         share.BeforeRun();
         session.RunWithBinding(run, bindings[share.Link.Cur]);
@@ -49,8 +57,11 @@ sealed class FrameGen : IDisposable
 
     // Scene cut: a sudden jump in frame difference (fast camera motion is large but not sudden). Mean absolute difference
     // of every 13th pixel's RGB, 0-255 (summed on the GPU by the renderer), against a running average of recent pairs.
+    // The model is queued first, so the GPU starts it right after the half frame while the CPU waits for the sum; on a cut
+    // its result is simply not used.
     public bool IsCut()
     {
+        if (!queued) { Queue(); queued = true; }
         double d = share.Link.ReadDiff!() / (3.0 * ((W * H + 12) / 13));
         bool cut = diffAvg >= 0 && d > 40 && d > diffAvg * 4;
         if (!cut) diffAvg = diffAvg < 0 ? d : diffAvg * 0.8 + d * 0.2;
