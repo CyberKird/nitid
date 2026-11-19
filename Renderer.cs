@@ -3,7 +3,7 @@ using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 
-sealed class Renderer : IDisposable
+sealed partial class Renderer : IDisposable
 {
     // NV12 path: two planes. YUY2 path (what the HD60 S offers): one RGBA8 texture, each texel = Y0 U Y1 V, read with Load (no converter MFT in between).
     const string Hlsl = @"
@@ -242,9 +242,9 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
 
     ID3D11PixelShader? psHalf, psMid, psScCubic, psScPoint, psScLinear;
     ID3D11Buffer? cb;
-    ID3D11Texture2D? rgbPrev, rgbCur, midTex, halfTex, halfStage, flowTex, maskTex;
-    ID3D11ShaderResourceView? srvPrev, srvCur, srvMid, srvFlow, srvMask;
-    ID3D11RenderTargetView? rtvPrev, rtvCur, rtvMid, rtvHalf;
+    ID3D11Texture2D? rgbPrev, rgbCur, midTex, maskTex;
+    ID3D11ShaderResourceView? srvPrev, srvCur, srvMid, srvMask;
+    ID3D11RenderTargetView? rtvPrev, rtvCur, rtvMid;
     int rw, rh;
 
     // DXGI index of the adapter we render on, for DirectML (it counts adapters in EnumAdapters order)
@@ -269,13 +269,9 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
             psScPoint = dev.CreatePixelShader(Compiler.Compile(FgHlsl, "PSSp", "fg", "ps_5_0").Span);
             psScLinear = dev.CreatePixelShader(Compiler.Compile(FgHlsl, "PSSl", "fg", "ps_5_0").Span);
             cb = dev.CreateBuffer(new BufferDescription(16, BindFlags.ConstantBuffer));
-            halfTex = dev.CreateTexture2D(new Texture2DDescription(Format.R8G8B8A8_UNorm, HalfW, HalfH, 1, 1, BindFlags.RenderTarget));
-            rtvHalf = dev.CreateRenderTargetView(halfTex);
-            halfStage = dev.CreateTexture2D(new Texture2DDescription(Format.R8G8B8A8_UNorm, HalfW, HalfH, 1, 1, BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read));
-            flowTex = dev.CreateTexture2D(new Texture2DDescription(Format.R16G16B16A16_Float, HalfW, HalfH, 1, 1, BindFlags.ShaderResource));
-            srvFlow = dev.CreateShaderResourceView(flowTex);
-            maskTex = dev.CreateTexture2D(new Texture2DDescription(Format.R16_Float, HalfW, HalfH, 1, 1, BindFlags.ShaderResource));
+            maskTex = dev.CreateTexture2D(new Texture2DDescription(Format.R16_Float, HalfW, HalfH, 1, 1, BindFlags.ShaderResource | BindFlags.UnorderedAccess));
             srvMask = dev.CreateShaderResourceView(maskTex);
+            ShareResources(maskTex);
         }
         if (rgbCur != null && rw == fw && rh == fh) return;
         foreach (var d in new IDisposable?[] { srvPrev, srvCur, srvMid, rtvPrev, rtvCur, rtvMid, rgbPrev, rgbCur, midTex }) d?.Dispose();
@@ -286,7 +282,12 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
         rw = fw; rh = fh;
     }
 
-    void Pass(ID3D11RenderTargetView target, int x, int y, int w, int h, ID3D11PixelShader ps, params ID3D11ShaderResourceView?[] inputs)
+    void Pass(ID3D11RenderTargetView target, int x, int y, int w, int h, ID3D11PixelShader ps, ID3D11ShaderResourceView? input)
+    {
+        srv1[0] = input; Pass(target, x, y, w, h, ps, srv1);
+    }
+
+    void Pass(ID3D11RenderTargetView target, int x, int y, int w, int h, ID3D11PixelShader ps, ID3D11ShaderResourceView?[] inputs)
     {
         ctx.OMSetRenderTargets(target);
         ctx.RSSetViewport(x, y, w, h);
@@ -294,17 +295,20 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
         ctx.VSSetShader(vs);
         ctx.PSSetShader(ps);
         ctx.PSSetShaderResources(0, inputs);
-        ctx.PSSetSamplers(0, [linear, linear]);
+        ctx.PSSetSamplers(0, linear2);
         ctx.PSSetConstantBuffer(0, cb);
         ctx.Draw(3u, 0u);
-        ctx.PSSetShaderResources(0, new ID3D11ShaderResourceView?[4]); // unbind so the next pass may render into them
+        ctx.PSSetShaderResources(0, none); // unbind so the next pass may render into them
     }
 
-    // A new real frame: becomes "current" (the old current becomes "previous"), and its half-size RGBA copy lands in halfOut
-    public unsafe void NewFrame(IntPtr data, int pitch, int fw, int fh, bool yuy2, byte[] halfOut)
+    // A new real frame: becomes "current" (the old current becomes "previous"), and its half-size RGBA copy lands in the newest
+    // of frame generation's input buffers on the GPU, with the scene-cut difference against the other one
+    public void NewFrame(IntPtr data, int pitch, int fw, int fh, bool yuy2, FgLink l)
     {
         Textures(fw, fh, yuy2);
         FgResources(fw, fh);
+        Link(l);
+        ctx4!.Wait(fence!, l.Value); // GPU side: the model is done reading the buffer we overwrite
         ctx.UpdateSubresource(yTex!, 0u, null, data, (uint)pitch, 0u);
         if (!yuy2) ctx.UpdateSubresource(uvTex!, 0u, null, data + pitch * fh, (uint)pitch, 0u);
         (rgbPrev, rgbCur) = (rgbCur, rgbPrev); (srvPrev, srvCur) = (srvCur, srvPrev); (rtvPrev, rtvCur) = (rtvCur, rtvPrev);
@@ -314,36 +318,37 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
         ctx.OMSetRenderTargets(rtvCur!); ctx.RSSetViewport(0, 0, fw, fh);
         ctx.IASetPrimitiveTopology(PrimitiveTopology.TriangleList); ctx.VSSetShader(vs);
         ctx.PSSetShader(yuy2 ? psYuyCubic : psNv12); ctx.PSSetShaderResources(0, srvs!); ctx.Draw(3u, 0u);
-        ctx.PSSetShaderResources(0, new ID3D11ShaderResourceView?[2]);
-        Pass(rtvHalf!, 0, 0, HalfW, HalfH, psHalf!, srvCur);
-        ctx.CopyResource(halfStage!, halfTex!);
-        var map = ctx.Map(halfStage!, 0, MapMode.Read);
-        try
-        {
-            fixed (byte* dst = halfOut)
-                for (int y = 0; y < HalfH; y++)
-                    Buffer.MemoryCopy((byte*)map.DataPointer + (long)y * map.RowPitch, dst + y * HalfW * 4, HalfW * 4, HalfW * 4);
-        }
-        finally { ctx.Unmap(halfStage!, 0); }
+        ctx.PSSetShaderResources(0, none);
+        Pass(rtvHalf[l.Cur]!, 0, 0, HalfW, HalfH, psHalf!, srvCur);
+        CutSum(l);
+        ctx4.Signal(fence!, ++l.Value);
+        ctx.Flush(); // the model's queue waits for this signal
     }
 
-    // Build the in-between frame from the model's flow (fp16 x4) and mask (fp16) into midTex
-    public unsafe void Interpolate(ReadOnlySpan<byte> flow, ReadOnlySpan<byte> mask, bool steady)
+    // Build the in-between frame from the model's flow (fp16 x4) and mask (fp16) into midTex; the GPU waits for the model
+    public unsafe void Interpolate(FgLink flow, FgLink mask, bool steady)
     {
-        fixed (byte* f = flow) ctx.UpdateSubresource(flowTex!, 0u, null, (IntPtr)f, HalfW * 8u, 0u);
-        fixed (byte* m = mask) ctx.UpdateSubresource(maskTex!, 0u, null, (IntPtr)m, HalfW * 2u, 0u);
+        UnpackMask(flow);
         float* c = stackalloc float[4] { rw, rh, steady ? 1f : 0f, 8f / 255f };
         ctx.UpdateSubresource(cb!, 0u, null, (IntPtr)c, 0u, 0u);
-        Pass(rtvMid!, 0, 0, rw, rh, psMid!, srvPrev, srvCur, srvFlow, srvMask);
+        srv4[0] = srvPrev; srv4[1] = srvCur; srv4[2] = srvFlow; srv4[3] = srvMask;
+        Pass(rtvMid!, 0, 0, rw, rh, psMid!, srv4);
+        ctx4!.Signal(fence!, ++flow.Value); // the next model run may overwrite flow and mask
+        ctx.Flush();
     }
 
     // Self-test only: wait until the GPU has finished everything submitted so far
     public void Sync()
     {
-        using var q = dev.CreateQuery(new QueryDescription(QueryType.Event));
-        ctx.End(q);
-        while (ctx.GetData(q, IntPtr.Zero, 0, AsyncGetDataFlags.None).Code != 0) Thread.SpinWait(20); // S_FALSE until done
+        // blocking wait on a fence event, so the self-test's CPU time counts the app's work, not a spin
+        if (syncFence == null) { using var d5 = dev.QueryInterface<ID3D11Device5>(); syncFence = d5.CreateFence(0, FenceFlags.None); }
+        var c4 = syncCtx ??= ctx.QueryInterface<ID3D11DeviceContext4>();
+        c4.Signal(syncFence, ++syncValue);
+        ctx.Flush();
+        syncFence.SetEventOnCompletion(syncValue, syncDone.SafeWaitHandle.DangerousGetHandle());
+        syncDone.WaitOne();
     }
+    ID3D11Fence? syncFence; ID3D11DeviceContext4? syncCtx; ulong syncValue; readonly AutoResetEvent syncDone = new(false);
 
     // Self-test only (--fgtest): copy a full-size RGB texture (0 = previous, 1 = current, 2 = in-between) to dst
     public unsafe void ReadRgb(int which, byte[] dst)

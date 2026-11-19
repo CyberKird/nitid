@@ -27,20 +27,28 @@ static class FgTest
         File.WriteAllBytes(Path.Combine(dir, $"{name}_mid.rgba"), mid);
 
         // timing: the live path per in-between frame (upload + convert + half readback + model + warp)
-        var ts = new List<double>(); var tf = new List<double>(); var tm = new List<double>(); var tw = new List<double>();
-        double Ms(long s) => (Stopwatch.GetTimestamp() - s) * 1000.0 / Stopwatch.Frequency;
-        for (int i = 0; i < 120; i++)
+        // frame in = NewFrame + IsCut (what the live path does before the model), model = Run, warp = Interpolate + GPU done.
+        // cpu = process CPU time per in-between frame (all threads, ORT included); alloc = managed bytes allocated per frame.
+        const int N = 240;
+        var ts = new List<double>(N); var tf = new List<double>(N); var tm = new List<double>(N); var tw = new List<double>(N);
+        static double Ms(long s) => (Stopwatch.GetTimestamp() - s) * 1000.0 / Stopwatch.Frequency;
+        for (int i = 0; i < 6; i++) { Feed(i % 2 == 0 ? a : b); fg.IsCut(); fg.Run(); r.Interpolate(fg.Flow, fg.Mask, steady); r.Sync(); }
+        var proc = Process.GetCurrentProcess(); proc.Refresh();
+        var cpu0 = proc.TotalProcessorTime; long alloc0 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < N; i++)
         {
             long s = Stopwatch.GetTimestamp();
-            Feed(i % 2 == 0 ? a : b); tf.Add(Ms(s));
+            Feed(i % 2 == 0 ? a : b); fg.IsCut(); tf.Add(Ms(s));
             long s1 = Stopwatch.GetTimestamp(); fg.Run(); tm.Add(Ms(s1));
             long s2 = Stopwatch.GetTimestamp(); r.Interpolate(fg.Flow, fg.Mask, steady); r.Sync(); tw.Add(Ms(s2));
             ts.Add(Ms(s));
             Thread.Sleep(16);
         }
-        static string P(List<double> l) { l.Sort(); return $"{l[60]:F1}/{l[108]:F1}"; }
+        long alloc = (GC.GetAllocatedBytesForCurrentThread() - alloc0) / N;
+        proc.Refresh(); double cpu = (proc.TotalProcessorTime - cpu0).TotalMilliseconds / N;
+        static string P(List<double> l) { l.Sort(); return $"{l[l.Count / 2]:F2}/{l[l.Count * 9 / 10]:F2}"; }
         string msg = $"{name}: RIFE {Psnr(mid, truth):F2} dB   blend {Psnr(blend, truth):F2} dB   repeat {Psnr(ra, truth):F2} dB   " +
-                     $"ms p50/p90: total {P(ts)}  frame in {P(tf)}  model {P(tm)}  warp {P(tw)}";
+                     $"ms p50/p90: total {P(ts)}  frame in {P(tf)}  model {P(tm)}  warp {P(tw)}   cpu {cpu:F2} ms/frame  alloc {alloc} B/frame";
         Console.WriteLine(msg);
         File.AppendAllText(Path.Combine(dir, "results.txt"), msg + Environment.NewLine);
         fg.Dispose(); r.Dispose();
