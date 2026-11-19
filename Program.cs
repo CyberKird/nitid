@@ -344,23 +344,11 @@ sealed class PreviewForm : Form
             long last = Stopwatch.GetTimestamp(), worst = 0, appWorst = 0;
             double appSum = 0, ageSum = 0; int ages = 0; // app = ReadSample returned -> Present returned; age = driver timestamp -> ReadSample returned (only when the clocks agree)
             int frames = 0, shown = 0;
-            byte[]? prev = null;
+            var repeat = new RepeatCheck();
             // A game below the capture rate (30 fps on a 60 Hz signal) arrives as repeats with capture noise (+-2 on a third of the
             // bytes, measured on the HD60 S, real changes reach 200): present only new frames so the window follows the game
             // framerate and Lossless Scaling sees the real source rate. Sampled compare against the last shown frame.
-            const int Stride = 5, Tolerance = 6;
-            bool IsNew(ReadOnlySpan<byte> cur)
-            {
-                if (prev != null && prev.Length == cur.Length)
-                {
-                    bool same = true;
-                    for (int i = 0; i < cur.Length && same; i += Stride) same = Math.Abs(cur[i] - prev[i]) <= Tolerance;
-                    if (same) return false;
-                }
-                else prev = new byte[cur.Length];
-                cur.CopyTo(prev);
-                return true;
-            }
+            bool IsNew(ReadOnlySpan<byte> cur) => repeat.IsNew(cur); // every 5th byte within 6 of the last new frame (RepeatCheck)
 
             // Frame generation. A 30 fps game arrives as A A B B C C. When B arrives we show mid(A,B), on B's repeat we show B,
             // both `lag` after their arrival so the 60 steps stay even: the real frame waits about one tick plus lag, not a
@@ -369,15 +357,7 @@ sealed class PreviewForm : Form
             long arrB = 0; // arrival of the newest real frame (its first copy)
             double lag = 12; var costs = new List<double>();
             int gen = 0, cuts = 0, late = 0;
-            void Wait(long until)
-            {
-                while (true)
-                {
-                    double left = (until - Stopwatch.GetTimestamp()) * 1000.0 / Stopwatch.Frequency;
-                    if (left <= 0) return;
-                    if (left > 1.5) Thread.Sleep(1); else Thread.SpinWait(50);
-                }
-            }
+            void Wait(long until) => PreciseWait.Until(until); // high-resolution timer sleep, spin only the last 0.7 ms
             long At(long arrival) => arrival + (long)(lag * Stopwatch.Frequency / 1000);
             void Show(IntPtr p, int pitch, long arrival)
             {
