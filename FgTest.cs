@@ -52,7 +52,7 @@ static class FgTest
         Console.WriteLine(msg);
         File.AppendAllText(Path.Combine(dir, "results.txt"), msg + Environment.NewLine);
         fg.Dispose();
-        string cap = CaptureCost(r, a, b);
+        string cap = CaptureCost(r, a, b) + Environment.NewLine + WaitCost();
         Console.WriteLine(cap);
         File.AppendAllText(Path.Combine(dir, "results.txt"), cap + Environment.NewLine);
         r.Dispose();
@@ -125,6 +125,45 @@ static class FgTest
         proc.Refresh(); double cpu = (proc.TotalProcessorTime - cpu0).TotalMilliseconds / 120;
         td.Sort();
         return $"capture us p50 old->new: repeat {rep}  new {nw}  late change {lt}   direct path: draw {td[60]:F0} us  cpu {cpu:F2} ms/frame  alloc {al} B/frame";
+    }
+
+    // The scheduler's wait before a present (Program.Wait: Sleep(1) above 1.5 ms, then spin) next to PreciseWait, for the
+    // waits it sees (about 1.5 ms before a generated frame, about 8 ms before the real one): lateness p50/p95/max in us and CPU
+    // time of this thread per wait.
+    [DllImport("kernel32.dll")] static extern bool GetThreadTimes(IntPtr t, out long c, out long e, out long k, out long u);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    static string WaitCost()
+    {
+        static void Old(long until)
+        {
+            while (true)
+            {
+                double left = (until - Stopwatch.GetTimestamp()) * 1000.0 / Stopwatch.Frequency;
+                if (left <= 0) return;
+                if (left > 1.5) Thread.Sleep(1); else Thread.SpinWait(50);
+            }
+        }
+        static double Cpu() { GetThreadTimes(GetCurrentThread(), out _, out _, out long k, out long u); return (k + u) / 10_000.0; }
+        string One(Action<long> wait, double ms)
+        {
+            var late = new List<double>(100);
+            for (int i = 0; i < 5; i++) wait(Stopwatch.GetTimestamp() + Stopwatch.Frequency / 500); // JIT, timer creation
+            double c0 = Cpu();
+            for (int i = 0; i < 100; i++)
+            {
+                long until = Stopwatch.GetTimestamp() + (long)(ms * Stopwatch.Frequency / 1000);
+                wait(until);
+                late.Add((Stopwatch.GetTimestamp() - until) * 1e6 / Stopwatch.Frequency);
+                Thread.Sleep(3);
+            }
+            double cpu = (Cpu() - c0 - 0) / 100;
+            late.Sort();
+            return $"late {late[50]:F0}/{late[95]:F0}/{late[99]:F0} us cpu {cpu:F2} ms";
+        }
+        Program.BoostThread(); // as the capture thread
+        var sb = new System.Text.StringBuilder("wait old -> new:");
+        foreach (double ms in new[] { 1.5, 8.0 }) sb.Append($"  {ms} ms: [{One(Old, ms)}] -> [{One(PreciseWait.Until, ms)}]");
+        return sb.ToString();
     }
 
     // PSNR over RGB, ignoring a 16 px border (clamped edges of the pan are not motion)

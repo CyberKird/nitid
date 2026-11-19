@@ -337,15 +337,7 @@ sealed class PreviewForm : Form
             bool fgOn = false, haveA = false, lastNew = false, pendingB = false;
             double lag = 12; var costs = new List<double>();
             int gen = 0, cuts = 0, late = 0;
-            void Wait(long until)
-            {
-                while (true)
-                {
-                    double left = (until - Stopwatch.GetTimestamp()) * 1000.0 / Stopwatch.Frequency;
-                    if (left <= 0) return;
-                    if (left > 1.5) Thread.Sleep(1); else Thread.SpinWait(50);
-                }
-            }
+            void Wait(long until) => PreciseWait.Until(until); // high-resolution timer sleep, spin only the last 0.7 ms
             long At(long arrival) => arrival + (long)(lag * Stopwatch.Frequency / 1000);
             void Show(IntPtr p, int pitch, long arrival)
             {
