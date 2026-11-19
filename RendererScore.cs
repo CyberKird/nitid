@@ -46,14 +46,13 @@ float PSErr(V i) : SV_Target {
             }
             scorePending = false;
         }
-        ctx.UpdateSubresource(yTex!, 0u, null, data, (uint)pitch, 0u);
-        if (!yuy2) ctx.UpdateSubresource(uvTex!, 0u, null, data + pitch * fh, (uint)pitch, 0u);
+        Upload(data, pitch, fh, yuy2);
         samplers[0] = linear;
         ctx.PSSetSamplers(0, samplers);
         ctx.OMSetRenderTargets(rtvTruth!); ctx.RSSetViewport(0, 0, fw, fh);
         ctx.IASetPrimitiveTopology(PrimitiveTopology.TriangleList); ctx.VSSetShader(vs);
         ctx.PSSetShader(yuy2 ? psYuyCubic : psNv12); ctx.PSSetShaderResources(0, srvs!); ctx.Draw(3u, 0u);
-        ctx.PSSetShaderResources(0, new ID3D11ShaderResourceView?[2]);
+        ctx.PSSetShaderResources(0, none);
     }
 
     // Queue the error passes: in-between slot `slot` vs truth, and the real frame `real` vs truth. Results come from ReadScore.
@@ -62,8 +61,8 @@ float PSErr(V i) : SV_Target {
         if (truthTex == null) return;
         psErr ??= dev.CreatePixelShader(Compiler.Compile(ScoreHlsl, "PSErr", "score", "ps_5_0").Span);
         int ew = rw / 8, eh = rh / 8;
-        Pass(rtvErr[0]!, 0, 0, ew, eh, psErr, srvMidR[slot], srvTruth);
-        Pass(rtvErr[1]!, 0, 0, ew, eh, psErr, srvRgb[real], srvTruth);
+        srv2[0] = srvMidR[slot]; srv2[1] = srvTruth; Pass(rtvErr[0]!, 0, 0, ew, eh, psErr, srv2);
+        srv2[0] = srvRgb[real]; srv2[1] = srvTruth; Pass(rtvErr[1]!, 0, 0, ew, eh, psErr, srv2);
         ctx.CopyResource(errStage[0]!, errTex[0]!);
         ctx.CopyResource(errStage[1]!, errTex[1]!);
         scorePending = true;
@@ -94,6 +93,24 @@ float PSErr(V i) : SV_Target {
         scorePending = false;
         return (r[0], r[1]);
     }
+
+    // A GPU mark: everything submitted so far signals the returned value (call under Gate), WaitMark blocks until the GPU got
+    // there (call outside Gate). The scheduler uses it to know when an in-between frame is really done, now that the model and
+    // the warp are only queued.
+    public ulong Mark()
+    {
+        if (markFence == null) { using var d5 = dev.QueryInterface<ID3D11Device5>(); markFence = d5.CreateFence(0, FenceFlags.None); markCtx = ctx.QueryInterface<ID3D11DeviceContext4>(); }
+        markCtx!.Signal(markFence, ++markValue);
+        ctx.Flush();
+        return markValue;
+    }
+    public void WaitMark(ulong v)
+    {
+        if (markFence == null || markFence.CompletedValue >= v) return;
+        markFence.SetEventOnCompletion(v, markDone.SafeWaitHandle.DangerousGetHandle());
+        markDone.WaitOne(100);
+    }
+    ID3D11Fence? markFence; ID3D11DeviceContext4? markCtx; ulong markValue; readonly AutoResetEvent markDone = new(false);
 
     // Number DXGI gave the last Present call (matches FrameStatistics.PresentCount)
     public uint LastPresentCount { get { try { return sc.LastPresentCount; } catch { return 0; } } }

@@ -46,27 +46,28 @@ sealed class FgLive : IFgHost, IDisposable
     // The sample the next OnSample call is about (valid only during that call)
     public void SetSample(IntPtr data, int pitch, int fw, int fh, bool yuy2) { this.data = data; this.pitch = pitch; this.fw = fw; this.fh = fh; this.yuy2 = yuy2; }
 
-    // The context is held only for short steps, and never just before a queued flip (Presenter.Clear), so presents stay on time
+    // The context is held only for short steps, and never just before a queued flip (Presenter.Clear), so presents stay on time.
+    // Upload and model only queue GPU work; IsCut reads the cut sum (a short GPU wait for this frame's half pass).
     public void Upload()
     {
         Presenter.Clear(1.0);
-        lock (r.Gate) r.NewFrameSubmit(data, pitch, fw, fh, yuy2);
-        var half = fg.Next();
-        double until = Pacer.Now + 50;
-        while (true)
-        {
-            lock (r.Gate) if (r.ReadHalf(half, Pacer.Now > until)) break;
-            Thread.SpinWait(200); // the GPU needs ~1-2 ms for the conversion
-        }
+        lock (r.Gate) r.NewFrame(data, pitch, fw, fh, yuy2, fg.Next());
     }
-    public bool IsCut() => fg.IsCut();
+    public bool IsCut() { Presenter.Clear(1.0); lock (r.Gate) return fg.IsCut(); }
     public int CurReal => r.CurReal;
 
     public void Generate(float t, int slot)
     {
-        fg.Run(t);
-        Presenter.Clear(1.5);
-        lock (r.Gate) r.Interpolate(fg.Flow, fg.Mask, Steady, slot);
+        // returns when the frame is really done on the GPU (the scheduler times lateness from here). Interpolate only queues
+        // GPU work (~0.1 ms under the lock), so it needs no Presenter.Clear.
+        fg.Run(t); // the model's own D3D12 queue: no renderer context needed
+        ulong m;
+        lock (r.Gate)
+        {
+            r.Interpolate(fg.Flow, fg.Mask, Steady, slot);
+            m = r.Mark();
+        }
+        r.WaitMark(m);
     }
 
     public void Direct() { Presenter.Flush(); lock (r.Gate) r.Draw(data, pitch, fw, fh, yuy2); }

@@ -4,9 +4,11 @@ using System.Text;
 using Vortice.MediaFoundation;
 
 // Elgato HD60 S low-latency preview. Right click = menu, F2 = settings. Keys: F fullscreen, L 1080p window for
-// Lossless Scaling, V vsync, S sharp/smooth, I stats, T always on top, G frame generation (RIFE), R output rate 60/90/120,
-// P frame generation test mode (score), A auto (frame generation and rate picked live), H steady HUD, Esc quit.
-// Self-tests of frame generation: --fgtest <dir> <name> [nohud] (FgTest.cs), --fgsched, --fgquality, --fgtestmode (FgHarness.cs).
+// Lossless Scaling, V vsync, S scaler (FSR 1 / bicubic / pixel-exact / bilinear), R FSR sharpening, I stats, T always on top,
+// G frame generation (RIFE), O output rate 60/90/120, P frame generation test mode (score), A auto (frame generation and rate
+// picked live), H steady HUD, Esc quit.
+// Self-tests: --fgtest <dir> <name> [nohud] (FgTest.cs), --scaletest <dir> <names> (ScaleTest.cs), --audiotest <dir> (AudioTest.cs),
+// --fgsched, --fgquality <dir>, --fgtestmode <dir> (FgHarness.cs).
 // Args: --device <name part>, --monitor <n>, --ls (start in 1080p window), --stats
 static class Program
 {
@@ -21,6 +23,8 @@ static class Program
         Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High;
         timeBeginPeriod(1);
         if (args.Length >= 3 && args[0] == "--fgtest") { FgTest.Run(args[1], args[2], args.Length < 4 || args[3] != "nohud"); return; }
+        if (args.Length >= 3 && args[0] == "--scaletest") { ScaleTest.Run(args[1], args[2]); return; }
+        if (args.Length >= 2 && args[0] == "--audiotest") { AudioTest.Run(args[1]); return; }
         if (args.Length >= 1 && args[0].StartsWith("--fg")) { Environment.ExitCode = FgHarness.Run(args); return; }
         Application.Run(new PreviewForm(args));
     }
@@ -86,7 +90,7 @@ sealed class PreviewForm : Form
         DoubleClick += (_, _) => { cfg.Fullscreen = !cfg.Fullscreen; Apply(false, true); };
 
         ApplyMode();
-        renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler };
+        renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler, Sharpness = cfg.FsrSharpness };
         RestartAudio();
         thread = new Thread(CaptureLoop) { IsBackground = true, Name = "capture" };
         thread.Start();
@@ -112,6 +116,7 @@ sealed class PreviewForm : Form
     {
         renderer.Vsync = cfg.Vsync;
         renderer.Scaler = cfg.Scaler;
+        renderer.Sharpness = cfg.FsrSharpness;
         renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen && Form.ActiveForm == this;
         RestartAudio();
         if (relayout) ApplyMode(); else { TopMost = cfg.TopMost; UpdateHud(); }
@@ -119,8 +124,10 @@ sealed class PreviewForm : Form
         cfg.Save();
     }
 
-    static readonly string[] ScalerNames = ["bicubic", "pixel-exact", "bilinear"];
-    void CycleScaler() { cfg.Scaler = (cfg.Scaler + 1) % ScalerNames.Length; Apply(false, false); }
+    public static readonly string[] ScalerNames = ["bicubic", "pixel-exact", "bilinear", "FSR 1"];
+    static readonly int[] ScalerOrder = [3, 0, 1, 2]; // S cycles FSR 1 -> bicubic -> pixel-exact -> bilinear
+    void CycleScaler() { cfg.Scaler = ScalerOrder[(Array.IndexOf(ScalerOrder, cfg.Scaler) + 1) % ScalerOrder.Length]; Apply(false, false); }
+    void CycleSharpness() { cfg.FsrSharpness = Settings.SharpnessSteps[(Settings.SharpnessIndex(cfg.FsrSharpness) + 1) % Settings.SharpnessSteps.Length]; Apply(false, false); }
     // Any manual frame generation choice turns Auto off (saved with it)
     void CycleRate() { cfg.OutputRate = cfg.OutputRate == 60 ? 90 : cfg.OutputRate == 90 ? 120 : 60; cfg.Auto = false; Apply(false, false); }
     void ToggleFg() { cfg.FrameGen = !cfg.FrameGen; cfg.Auto = false; Apply(false, false); }
@@ -142,7 +149,7 @@ sealed class PreviewForm : Form
             {
                 audio?.Dispose(); audio = null; audioNote = "audio off";
                 if (key == "") return;
-                try { audio = new AudioBridge(cfg.AudioIn, cfg.AudioOut); audioNote = audio.Label; }
+                try { audio = new AudioBridge(cfg.AudioIn, cfg.AudioOut, Math.Max(0, AudioTarget())); audioNote = audio.Label; }
                 catch (Exception ex) { audioNote = "audio: " + ex.Message; }
             }
         });
@@ -186,11 +193,13 @@ sealed class PreviewForm : Form
             new ToolStripSeparator(),
             Item("VSync", cfg.Vsync, () => { cfg.Vsync = !cfg.Vsync; Apply(false, false); }, "V"),
             Item("Scaling: " + ScalerNames[cfg.Scaler], false, CycleScaler, "S"),
+            Item("FSR sharpening: " + Settings.SharpnessNames[Settings.SharpnessIndex(cfg.FsrSharpness)], false, CycleSharpness, "R"),
             Item("Play capture audio", cfg.Audio, () => { cfg.Audio = !cfg.Audio; Apply(false, false); }),
+            Item("Audio in sync with the picture", cfg.AudioSync, () => { cfg.AudioSync = !cfg.AudioSync; Apply(false, false); }),
             Item("Skip repeated frames", cfg.SkipDupes, () => { cfg.SkipDupes = !cfg.SkipDupes; Apply(false, false); }, "D"),
             Item("Frame generation for 30 fps games (RIFE)", cfg.FrameGen, ToggleFg, "G"),
             Item("Auto (frame generation and rate from what is on screen)", cfg.Auto, ToggleAuto, "A"),
-            Item($"Frame generation output: {cfg.OutputRate} fps", false, CycleRate, "R"),
+            Item($"Frame generation output: {cfg.OutputRate} fps", false, CycleRate, "O"),
             Item("Frame generation test mode (score)", cfg.FgTest, ToggleTest, "P"),
             Item("Steady HUD (frame generation)", cfg.SteadyHud, () => { cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); }, "H"),
             Item("Exclusive fullscreen (AMD AFMF)", cfg.Exclusive, () => { cfg.Exclusive = !cfg.Exclusive; Apply(false, false); }, "E"),
@@ -230,10 +239,11 @@ sealed class PreviewForm : Form
             case Keys.L: cfg.Fullscreen = false; Apply(false, true); return true;
             case Keys.V: cfg.Vsync = !cfg.Vsync; Apply(false, false); return true;
             case Keys.S: CycleScaler(); return true;
+            case Keys.R: CycleSharpness(); return true;
             case Keys.D: cfg.SkipDupes = !cfg.SkipDupes; Apply(false, false); return true;
             case Keys.G: ToggleFg(); return true;
             case Keys.A: ToggleAuto(); return true;
-            case Keys.R: CycleRate(); return true;
+            case Keys.O: CycleRate(); return true;
             case Keys.P: ToggleTest(); return true;
             case Keys.H: cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); return true;
             case Keys.E: cfg.Exclusive = !cfg.Exclusive; Apply(false, false); return true;
@@ -251,6 +261,17 @@ sealed class PreviewForm : Form
         live?.Dispose();
         base.OnFormClosing(e);
         Environment.Exit(0);
+    }
+
+    // Video delay: capture arrival -> Present returned, averaged over the frames that show new content (~0.7 s). The audio
+    // bridge follows it so the sound waits for the picture. Written by the capture thread only.
+    volatile float videoDelay = -1;
+    // What the audio should wait: the video delay plus the user's offset when sync is on, nothing when off (-1 = not measured yet)
+    double AudioTarget() => !cfg.AudioSync ? 0 : videoDelay < 0 ? -1 : Math.Max(0, videoDelay + cfg.AudioOffsetMs);
+    void Presented(double delayMs)
+    {
+        float ms = (float)delayMs;
+        videoDelay = videoDelay < 0 ? ms : videoDelay + (ms - videoDelay) * 0.05f;
     }
 
     // Capture thread: ReadSample -> upload -> draw -> present, no queue, always the newest frame
@@ -341,23 +362,11 @@ sealed class PreviewForm : Form
             long last = Stopwatch.GetTimestamp(), worst = 0, appWorst = 0;
             double appSum = 0, ageSum = 0; int ages = 0; // app = ReadSample returned -> Present returned; age = driver timestamp -> ReadSample returned (only when the clocks agree)
             int frames = 0, shown = 0;
-            byte[]? prev = null;
+            var repeat = new RepeatCheck();
             // A game below the capture rate (30 fps on a 60 Hz signal) arrives as repeats with capture noise (+-2 on a third of the
             // bytes, measured on the HD60 S, real changes reach 200): present only new frames so the window follows the game
             // framerate and Lossless Scaling sees the real source rate. Sampled compare against the last shown frame.
-            const int Stride = 5, Tolerance = 6;
-            bool IsNew(ReadOnlySpan<byte> cur)
-            {
-                if (prev != null && prev.Length == cur.Length)
-                {
-                    bool same = true;
-                    for (int i = 0; i < cur.Length && same; i += Stride) same = Math.Abs(cur[i] - prev[i]) <= Tolerance;
-                    if (same) return false;
-                }
-                else prev = new byte[cur.Length];
-                cur.CopyTo(prev);
-                return true;
-            }
+            bool IsNew(ReadOnlySpan<byte> cur) => repeat.IsNew(cur); // every 5th byte within 6 of the last new frame (RepeatCheck)
 
             // Frame generation: FgScheduler (timing, see there), FgLive (GPU work), FgPresenter (present thread, exact times).
             // Arrival = when the frame was captured: the driver timestamp (steady capture clock) when it is steadier than the
@@ -379,7 +388,7 @@ sealed class PreviewForm : Form
                 if (!wantFg || live == null)
                 {
                     if (fgOn) { live?.Scheduler.Reset(); fgOn = false; }
-                    if (!cfg.SkipDupes || IsNew(cur)) { lock (renderer.Gate) renderer.Draw(p, pitch, fw, fh, yuy2); shown++; }
+                    if (!cfg.SkipDupes || IsNew(cur)) { lock (renderer.Gate) renderer.Draw(p, pitch, fw, fh, yuy2); shown++; Presented(Pacer.Now - arrival); }
                     return;
                 }
                 var sch = live.Scheduler;
@@ -392,7 +401,8 @@ sealed class PreviewForm : Form
                 live.SetSample(p, pitch, fw, fh, yuy2);
                 bool isNew = IsNew(cur);
                 sch.OnSample(arrival, isNew);
-                if (sch.PassThrough && isNew) shown++;
+                if (sch.PassThrough) { if (isNew) { shown++; Presented(Pacer.Now - arrival); } }
+                else if (isNew) Presented(sch.Delay + 0.5); // real frames reach the screen D after capture (+ draw and flip)
             }
             while (running && !restart)
             {
@@ -438,7 +448,9 @@ sealed class PreviewForm : Form
                     }
                     else if (cfg.Auto && !(fw == 1920 && fh == 1080)) fgLine = "\nAuto: direct, not 1080p";
                     else if (cfg.FrameGen || cfg.FgTest) fgLine = $"\nframe gen: {(fgFailed ? fgNote : fw == 1920 && fh == 1080 ? "starting" : "needs 1920x1080")}";
-                    statsText = $"{fw}x{fh}   {(shown + gen) * 1000.0 / sw.ElapsedMilliseconds:F1} fps (capture {frames * 1000.0 / sw.ElapsedMilliseconds:F0})\nworst frame gap {worst * 1000.0 / Stopwatch.Frequency:F1} ms\napp {appSum * 1000.0 / Stopwatch.Frequency / Math.Max(1, frames):F1} ms (worst {appWorst * 1000.0 / Stopwatch.Frequency:F1})   driver age {(ages > 0 ? (ageSum / ages).ToString("F1") + " ms" : "n/a")}\nvsync {(renderer.Vsync ? "on" : "off")}   scaling {ScalerNames[cfg.Scaler]}\n{(audio is { } a ? $"audio {a.PeakDb:F0} dB" : audioNote)}{fgLine}";
+                    audio?.SetVideoDelay(AudioTarget());
+                    string audioLine = audio is { } a ? $"audio {a.PeakDb:F0} dB   delay {a.DelayMs:F0} ms ({(cfg.AudioSync ? $"video {videoDelay:F0} ms{(cfg.AudioOffsetMs != 0 ? $" {cfg.AudioOffsetMs:+0;-0} ms" : "")}" : "sync off")}){(a.Underruns > 0 ? $"   underruns {a.Underruns}" : "")}" : audioNote;
+                    statsText = $"{fw}x{fh}   {(shown + gen) * 1000.0 / sw.ElapsedMilliseconds:F1} fps (capture {frames * 1000.0 / sw.ElapsedMilliseconds:F0})\nworst frame gap {worst * 1000.0 / Stopwatch.Frequency:F1} ms\napp {appSum * 1000.0 / Stopwatch.Frequency / Math.Max(1, frames):F1} ms (worst {appWorst * 1000.0 / Stopwatch.Frequency:F1})   driver age {(ages > 0 ? (ageSum / ages).ToString("F1") + " ms" : "n/a")}\nvsync {(renderer.Vsync ? "on" : "off")}   scaling {ScalerNames[cfg.Scaler]}{(cfg.Scaler == 3 ? $" ({Settings.SharpnessNames[Settings.SharpnessIndex(cfg.FsrSharpness)]} sharpening)" : "")}\n{audioLine}{fgLine}";
                     if (cfg.Stats) BeginInvoke(UpdateHud);
                     frames = 0; shown = 0; gen = 0; worst = 0; appWorst = 0; appSum = 0; ageSum = 0; ages = 0; sw.Restart();
                 }
