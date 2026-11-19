@@ -132,7 +132,7 @@ sealed class PreviewForm : Form
     void CycleRate() { cfg.OutputRate = cfg.OutputRate == 60 ? 90 : cfg.OutputRate == 90 ? 120 : 60; cfg.Auto = false; Apply(false, false); }
     void ToggleFg() { cfg.FrameGen = !cfg.FrameGen; cfg.Auto = false; Apply(false, false); }
     void ToggleTest() { cfg.FgTest = !cfg.FgTest; cfg.Auto = false; Apply(false, false); }
-    void ToggleAuto() { cfg.Auto = !cfg.Auto; Apply(false, false); }
+    void ToggleAuto() { cfg.SetAuto(!cfg.Auto); Apply(false, false); }
 
     // Reopen the audio bridge only when its settings changed; starts off the UI thread, failure only shows in the stats
     AudioBridge? audio;

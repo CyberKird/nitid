@@ -31,6 +31,14 @@ sealed class Settings
     public int OutputRate { get; set; } = 60; // frame generation output: 60, 90 or 120 fps from a 30 fps game (O); a runtime fallback never changes it
     public bool FgTest { get; set; } // frame generation test mode (P): a 60 fps source shown as 30 + generated frames, scored against the real ones
     public static int ValidRate(int r) => r >= 120 ? 120 : r >= 90 ? 90 : 60;
+    // Turning Auto on also sets the picture options it relies on (all saved): FSR 1 to the screen, repeat detection on,
+    // VSync off (even pacing on FreeSync, lowest delay), steady HUD off (RIFE alone scored better). Turning it off changes nothing else.
+    public void SetAuto(bool on)
+    {
+        Auto = on;
+        if (!on) return;
+        Scaler = 3; SkipDupes = true; Vsync = false; SteadyHud = false;
+    }
     public bool SteadyHud { get; set; } // keep pixels that did not change between real frames (H); off: RIFE alone scored better in tests
     public bool Exclusive { get; set; } // exclusive fullscreen, needed for AMD AFMF on RX 6000
     public bool Stats { get; set; }
@@ -138,7 +146,7 @@ sealed class SettingsForm : Form
         offset.ValueChanged += (_, _) => { cfg.AudioOffsetMs = (int)offset.Value; apply(false, false); };
         Row(t, "Audio sync offset (ms, + = later)", offset);
         Check(t, "Skip repeated frames (window follows the game framerate, for Lossless Scaling)", cfg.SkipDupes, v => cfg.SkipDupes = v, false, false);
-        ckAuto = Check(t, "Auto (A): frame generation and output rate picked from what is on screen", cfg.Auto, v => cfg.Auto = v, false, false);
+        ckAuto = Check(t, "Auto (A): frame generation and output rate picked from what is on screen", cfg.Auto, v => cfg.SetAuto(v), false, false);
         ckFg = Check(t, "Frame generation for 30 fps games (RIFE, G)", cfg.FrameGen, v => { cfg.FrameGen = v; cfg.Auto = false; }, false, false);
         ckTest = Check(t, "Frame generation test mode (P): a 60 fps source shown as 30 + generated frames, with a score", cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }, false, false);
         Check(t, "Exclusive fullscreen (for AMD Fluid Motion Frames, off by default)", cfg.Exclusive, v => cfg.Exclusive = v, false, false);
@@ -152,7 +160,7 @@ sealed class SettingsForm : Form
 
         cbMode.Items.AddRange(["Fullscreen (borderless)", "1080p window (for Lossless Scaling)"]);
         // listed in the order of PreviewForm's S key: FSR 1, bicubic, pixel-exact, bilinear
-        int[] order = [3, 0, 1, 2];
+        int[] order = ScaleOrder;
         cbScale.Items.AddRange(["AMD FSR 1 (edge-aware upscale + light sharpening, best for 1080p to 4K)", "Bicubic (sharp and smooth)", "Pixel-exact (blocky, only for integer scale)", "Bilinear (soft)"]);
         cbSharp.Items.AddRange(Settings.SharpnessNames.Select(n => (object)(char.ToUpper(n[0]) + n[1..] + (n == "mild" ? " (default)" : ""))).ToArray());
         cbMode.SelectedIndex = cfg.Fullscreen ? 0 : 1;
@@ -194,6 +202,7 @@ sealed class SettingsForm : Form
     }
 
     static readonly int[] Rates = [60, 90, 120];
+    static readonly int[] ScaleOrder = [3, 0, 1, 2]; // dropdown order: FSR 1, bicubic, pixel-exact, bilinear
     // Settings changed by key or menu while this window is open
     void Sync()
     {
@@ -202,6 +211,7 @@ sealed class SettingsForm : Form
         if (ckFg != null) ckFg.Checked = cfg.FrameGen;
         if (ckTest != null) ckTest.Checked = cfg.FgTest;
         if (ckAuto != null) ckAuto.Checked = cfg.Auto;
+        if (!cbScale.DroppedDown) cbScale.SelectedIndex = Math.Max(0, Array.IndexOf(ScaleOrder, cfg.Scaler));
         loading = false;
     }
 
