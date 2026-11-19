@@ -3,7 +3,7 @@ using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 
-sealed class Renderer : IDisposable
+sealed partial class Renderer : IDisposable
 {
     // NV12 path: two planes. YUY2 path (what the HD60 S offers): one RGBA8 texture, each texel = Y0 U Y1 V, read with Load (no converter MFT in between).
     const string Hlsl = @"
@@ -76,7 +76,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
     volatile bool wantFs;
     bool isFs;
     public bool Exclusive { set => wantFs = value; }
-    public volatile int Scaler; // 0 = bicubic (default), 1 = pixel-exact, 2 = bilinear
+    public volatile int Scaler; // 0 = bicubic, 1 = pixel-exact, 2 = bilinear, 3 = AMD FSR 1 (RendererFsr.cs)
 
     public Renderer(IntPtr hwnd, int w, int h)
     {
@@ -164,23 +164,51 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
     {
         Textures(fw, fh, yuy2);
         Resize();
+        Upload(data, pitch, fh, yuy2);
+        DirectBlit(rtv!, bw, bh, fw, fh, yuy2, Scaler);
+        sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
+    }
+
+    void Upload(IntPtr data, int pitch, int fh, bool yuy2)
+    {
         ctx.UpdateSubresource(yTex!, 0u, null, data, (uint)pitch, 0u);
         if (!yuy2) ctx.UpdateSubresource(uvTex!, 0u, null, data + pitch * fh, (uint)pitch, 0u);
+    }
 
-        // letterbox, keep aspect
-        float s = Math.Min((float)bw / fw, (float)bh / fh);
+    // The uploaded frame scaled into target (tw x th), letterboxed. FSR needs RGB first: convert into rgbCur, then EASU + RCAS.
+    void DirectBlit(ID3D11RenderTargetView target, int tw, int th, int fw, int fh, bool yuy2, int mode)
+    {
+        float s = Math.Min((float)tw / fw, (float)th / fh);
         int dw = (int)(fw * s), dh = (int)(fh * s);
-        ctx.OMSetRenderTargets(rtv!);
-        if (dw != bw || dh != bh) ctx.ClearRenderTargetView(rtv!, new Vortice.Mathematics.Color4(0f, 0f, 0f, 1f));
-        ctx.RSSetViewport((bw - dw) / 2, (bh - dh) / 2, dw, dh);
+        if (dw != tw || dh != th) ctx.ClearRenderTargetView(target, new Vortice.Mathematics.Color4(0f, 0f, 0f, 1f));
+        if (mode == 3)
+        {
+            FgResources(fw, fh);
+            ToRgb(fw, fh, yuy2);
+            Fsr(target, (tw - dw) / 2, (th - dh) / 2, dw, dh, srvCur!);
+            return;
+        }
+        ctx.OMSetRenderTargets(target);
+        ctx.RSSetViewport((tw - dw) / 2, (th - dh) / 2, dw, dh);
         ctx.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         ctx.VSSetShader(vs);
-        ctx.PSSetShader(yuy2 ? Scaler switch { 1 => psYuyPoint, 2 => psYuyLinear, _ => psYuyCubic } : psNv12);
+        ctx.PSSetShader(yuy2 ? mode switch { 1 => psYuyPoint, 2 => psYuyLinear, _ => psYuyCubic } : psNv12);
         ctx.PSSetShaderResources(0, srvs!);
-        samplers[0] = Scaler == 1 ? point : linear;
+        samplers[0] = mode == 1 ? point : linear;
         ctx.PSSetSamplers(0, samplers);
         ctx.Draw(3u, 0u);
-        sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
+    }
+
+    // The uploaded frame converted to RGB at native size into rgbCur.
+    // Catmull-Rom at 1:1 is the identity for luma and interpolates the 4:2:2 chroma.
+    void ToRgb(int fw, int fh, bool yuy2)
+    {
+        samplers[0] = linear;
+        ctx.PSSetSamplers(0, samplers);
+        ctx.OMSetRenderTargets(rtvCur!); ctx.RSSetViewport(0, 0, fw, fh);
+        ctx.IASetPrimitiveTopology(PrimitiveTopology.TriangleList); ctx.VSSetShader(vs);
+        ctx.PSSetShader(yuy2 ? psYuyCubic : psNv12); ctx.PSSetShaderResources(0, srvs!); ctx.Draw(3u, 0u);
+        ctx.PSSetShaderResources(0, new ID3D11ShaderResourceView?[2]);
     }
 
     public void Dispose() { sc.Dispose(); ctx.Dispose(); dev.Dispose(); }
@@ -305,16 +333,9 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
     {
         Textures(fw, fh, yuy2);
         FgResources(fw, fh);
-        ctx.UpdateSubresource(yTex!, 0u, null, data, (uint)pitch, 0u);
-        if (!yuy2) ctx.UpdateSubresource(uvTex!, 0u, null, data + pitch * fh, (uint)pitch, 0u);
+        Upload(data, pitch, fh, yuy2);
         (rgbPrev, rgbCur) = (rgbCur, rgbPrev); (srvPrev, srvCur) = (srvCur, srvPrev); (rtvPrev, rtvCur) = (rtvCur, rtvPrev);
-        samplers[0] = linear;
-        ctx.PSSetSamplers(0, samplers);
-        // Catmull-Rom at 1:1 is the identity for luma and interpolates the 4:2:2 chroma
-        ctx.OMSetRenderTargets(rtvCur!); ctx.RSSetViewport(0, 0, fw, fh);
-        ctx.IASetPrimitiveTopology(PrimitiveTopology.TriangleList); ctx.VSSetShader(vs);
-        ctx.PSSetShader(yuy2 ? psYuyCubic : psNv12); ctx.PSSetShaderResources(0, srvs!); ctx.Draw(3u, 0u);
-        ctx.PSSetShaderResources(0, new ID3D11ShaderResourceView?[2]);
+        ToRgb(fw, fh, yuy2);
         Pass(rtvHalf!, 0, 0, HalfW, HalfH, psHalf!, srvCur);
         ctx.CopyResource(halfStage!, halfTex!);
         var map = ctx.Map(halfStage!, 0, MapMode.Read);
@@ -361,13 +382,19 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
     }
 
     // Show the in-between frame (mid = true) or the current real frame, scaled to the window like the direct path
+    void RgbBlit(ID3D11RenderTargetView target, int x, int y, int w, int h, ID3D11ShaderResourceView src, int mode)
+    {
+        if (mode == 3) Fsr(target, x, y, w, h, src);
+        else Pass(target, x, y, w, h, mode switch { 1 => psScPoint!, 2 => psScLinear!, _ => psScCubic! }, src);
+    }
+
     public void PresentRgb(bool mid)
     {
         Resize();
         float s = Math.Min((float)bw / rw, (float)bh / rh);
         int dw = (int)(rw * s), dh = (int)(rh * s);
         if (dw != bw || dh != bh) ctx.ClearRenderTargetView(rtv!, new Vortice.Mathematics.Color4(0f, 0f, 0f, 1f));
-        Pass(rtv!, (bw - dw) / 2, (bh - dh) / 2, dw, dh, Scaler switch { 1 => psScPoint!, 2 => psScLinear!, _ => psScCubic! }, mid ? srvMid : srvCur);
+        RgbBlit(rtv!, (bw - dw) / 2, (bh - dh) / 2, dw, dh, (mid ? srvMid : srvCur)!, Scaler);
         sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
     }
 }

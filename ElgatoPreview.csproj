@@ -24,6 +24,8 @@
     <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="fsr\*.h" LogicalName="fsr.%(Filename)%(Extension)" />
+    <None Include="NOTICE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="models\*.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
