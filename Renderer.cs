@@ -3,7 +3,7 @@ using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 
-sealed class Renderer : IDisposable
+sealed partial class Renderer : IDisposable
 {
     // NV12 path: two planes. YUY2 path (what the HD60 S offers): one RGBA8 texture, each texel = Y0 U Y1 V, read with Load (no converter MFT in between).
     const string Hlsl = @"
@@ -242,10 +242,20 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
 
     ID3D11PixelShader? psHalf, psMid, psScCubic, psScPoint, psScLinear;
     ID3D11Buffer? cb;
-    ID3D11Texture2D? rgbPrev, rgbCur, midTex, halfTex, halfStage, flowTex, maskTex;
-    ID3D11ShaderResourceView? srvPrev, srvCur, srvMid, srvFlow, srvMask;
-    ID3D11RenderTargetView? rtvPrev, rtvCur, rtvMid, rtvHalf;
-    int rw, rh;
+    ID3D11Texture2D? halfTex, halfStage, flowTex, maskTex;
+    ID3D11ShaderResourceView? srvFlow, srvMask;
+    ID3D11RenderTargetView? rtvHalf;
+    // Rings, so a present queued for later still has its picture while the next frames are made: real frames (RGB, full size)
+    // and in-between frames. Image numbers for PresentImage: 0..Ring-1 = real frame slot, Ring.. = in-between slot.
+    public const int Ring = 3;
+    readonly ID3D11Texture2D?[] rgb = new ID3D11Texture2D?[Ring], mid = new ID3D11Texture2D?[Ring];
+    readonly ID3D11ShaderResourceView?[] srvRgb = new ID3D11ShaderResourceView?[Ring], srvMidR = new ID3D11ShaderResourceView?[Ring];
+    readonly ID3D11RenderTargetView?[] rtvRgb = new ID3D11RenderTargetView?[Ring], rtvMidR = new ID3D11RenderTargetView?[Ring];
+    int curReal, rw, rh;
+    public int CurReal => curReal;                       // ring slot of the newest real frame
+    public int PrevReal => (curReal + Ring - 1) % Ring;  // and of the one before it (the pair the model sees)
+    // The immediate context is shared by the capture thread and the frame generation present thread: hold this around every use
+    public readonly object Gate = new();
 
     // DXGI index of the adapter we render on, for DirectML (it counts adapters in EnumAdapters order)
     public int AdapterIndex()
@@ -277,12 +287,14 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
             maskTex = dev.CreateTexture2D(new Texture2DDescription(Format.R16_Float, HalfW, HalfH, 1, 1, BindFlags.ShaderResource));
             srvMask = dev.CreateShaderResourceView(maskTex);
         }
-        if (rgbCur != null && rw == fw && rh == fh) return;
-        foreach (var d in new IDisposable?[] { srvPrev, srvCur, srvMid, rtvPrev, rtvCur, rtvMid, rgbPrev, rgbCur, midTex }) d?.Dispose();
+        if (rgb[0] != null && rw == fw && rh == fh) return;
         var desc = new Texture2DDescription(Format.R8G8B8A8_UNorm, (uint)fw, (uint)fh, 1, 1, BindFlags.ShaderResource | BindFlags.RenderTarget);
-        rgbPrev = dev.CreateTexture2D(desc); rgbCur = dev.CreateTexture2D(desc); midTex = dev.CreateTexture2D(desc);
-        srvPrev = dev.CreateShaderResourceView(rgbPrev); srvCur = dev.CreateShaderResourceView(rgbCur); srvMid = dev.CreateShaderResourceView(midTex);
-        rtvPrev = dev.CreateRenderTargetView(rgbPrev); rtvCur = dev.CreateRenderTargetView(rgbCur); rtvMid = dev.CreateRenderTargetView(midTex);
+        for (int i = 0; i < Ring; i++)
+        {
+            foreach (var d in new IDisposable?[] { srvRgb[i], rtvRgb[i], rgb[i], srvMidR[i], rtvMidR[i], mid[i] }) d?.Dispose();
+            rgb[i] = dev.CreateTexture2D(desc); srvRgb[i] = dev.CreateShaderResourceView(rgb[i]); rtvRgb[i] = dev.CreateRenderTargetView(rgb[i]);
+            mid[i] = dev.CreateTexture2D(desc); srvMidR[i] = dev.CreateShaderResourceView(mid[i]); rtvMidR[i] = dev.CreateRenderTargetView(mid[i]);
+        }
         rw = fw; rh = fh;
     }
 
@@ -301,23 +313,37 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
     }
 
     // A new real frame: becomes "current" (the old current becomes "previous"), and its half-size RGBA copy lands in halfOut
-    public unsafe void NewFrame(IntPtr data, int pitch, int fw, int fh, bool yuy2, byte[] halfOut)
+    public void NewFrame(IntPtr data, int pitch, int fw, int fh, bool yuy2, byte[] halfOut)
+    {
+        NewFrameSubmit(data, pitch, fw, fh, yuy2);
+        ReadHalf(halfOut, true);
+    }
+
+    // The same in two steps, so the caller need not hold the context while the GPU works: submit, then ReadHalf until true
+    public void NewFrameSubmit(IntPtr data, int pitch, int fw, int fh, bool yuy2)
     {
         Textures(fw, fh, yuy2);
         FgResources(fw, fh);
         ctx.UpdateSubresource(yTex!, 0u, null, data, (uint)pitch, 0u);
         if (!yuy2) ctx.UpdateSubresource(uvTex!, 0u, null, data + pitch * fh, (uint)pitch, 0u);
-        (rgbPrev, rgbCur) = (rgbCur, rgbPrev); (srvPrev, srvCur) = (srvCur, srvPrev); (rtvPrev, rtvCur) = (rtvCur, rtvPrev);
+        curReal = (curReal + 1) % Ring;
         samplers[0] = linear;
         ctx.PSSetSamplers(0, samplers);
         // Catmull-Rom at 1:1 is the identity for luma and interpolates the 4:2:2 chroma
-        ctx.OMSetRenderTargets(rtvCur!); ctx.RSSetViewport(0, 0, fw, fh);
+        ctx.OMSetRenderTargets(rtvRgb[curReal]!); ctx.RSSetViewport(0, 0, fw, fh);
         ctx.IASetPrimitiveTopology(PrimitiveTopology.TriangleList); ctx.VSSetShader(vs);
         ctx.PSSetShader(yuy2 ? psYuyCubic : psNv12); ctx.PSSetShaderResources(0, srvs!); ctx.Draw(3u, 0u);
         ctx.PSSetShaderResources(0, new ID3D11ShaderResourceView?[2]);
-        Pass(rtvHalf!, 0, 0, HalfW, HalfH, psHalf!, srvCur);
+        Pass(rtvHalf!, 0, 0, HalfW, HalfH, psHalf!, srvRgb[curReal]);
         ctx.CopyResource(halfStage!, halfTex!);
-        var map = ctx.Map(halfStage!, 0, MapMode.Read);
+        ctx.Flush();
+    }
+
+    public unsafe bool ReadHalf(byte[] halfOut, bool wait)
+    {
+        MappedSubresource map;
+        if (wait) map = ctx.Map(halfStage!, 0, MapMode.Read);
+        else if (ctx.Map(halfStage!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait, out map).Failure) return false;
         try
         {
             fixed (byte* dst = halfOut)
@@ -325,16 +351,17 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
                     Buffer.MemoryCopy((byte*)map.DataPointer + (long)y * map.RowPitch, dst + y * HalfW * 4, HalfW * 4, HalfW * 4);
         }
         finally { ctx.Unmap(halfStage!, 0); }
+        return true;
     }
 
-    // Build the in-between frame from the model's flow (fp16 x4) and mask (fp16) into midTex
-    public unsafe void Interpolate(ReadOnlySpan<byte> flow, ReadOnlySpan<byte> mask, bool steady)
+    // Build the in-between frame of (PrevReal, CurReal) from the model's flow (fp16 x4) and mask (fp16) into in-between slot `slot`
+    public unsafe void Interpolate(ReadOnlySpan<byte> flow, ReadOnlySpan<byte> mask, bool steady, int slot = 0)
     {
         fixed (byte* f = flow) ctx.UpdateSubresource(flowTex!, 0u, null, (IntPtr)f, HalfW * 8u, 0u);
         fixed (byte* m = mask) ctx.UpdateSubresource(maskTex!, 0u, null, (IntPtr)m, HalfW * 2u, 0u);
         float* c = stackalloc float[4] { rw, rh, steady ? 1f : 0f, 8f / 255f };
         ctx.UpdateSubresource(cb!, 0u, null, (IntPtr)c, 0u, 0u);
-        Pass(rtvMid!, 0, 0, rw, rh, psMid!, srvPrev, srvCur, srvFlow, srvMask);
+        Pass(rtvMidR[slot]!, 0, 0, rw, rh, psMid!, srvRgb[PrevReal], srvRgb[curReal], srvFlow, srvMask);
     }
 
     // Self-test only: wait until the GPU has finished everything submitted so far
@@ -348,7 +375,7 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
     // Self-test only (--fgtest): copy a full-size RGB texture (0 = previous, 1 = current, 2 = in-between) to dst
     public unsafe void ReadRgb(int which, byte[] dst)
     {
-        var src = which switch { 0 => rgbPrev, 1 => rgbCur, _ => midTex };
+        var src = which switch { 0 => rgb[PrevReal], 1 => rgb[curReal], _ => mid[which - 2] }; // 2.. = in-between slot 0..
         using var st = dev.CreateTexture2D(new Texture2DDescription(Format.R8G8B8A8_UNorm, (uint)rw, (uint)rh, 1, 1, BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read));
         ctx.CopyResource(st, src!);
         var map = ctx.Map(st, 0, MapMode.Read);
@@ -360,14 +387,22 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
         finally { ctx.Unmap(st, 0); }
     }
 
-    // Show the in-between frame (mid = true) or the current real frame, scaled to the window like the direct path
-    public void PresentRgb(bool mid)
+    // Show in-between slot 0 (mid = true) or the newest real frame
+    public void PresentRgb(bool mid) => PresentImage(mid ? Ring : curReal);
+
+    // Show a ring image (0..Ring-1 real, Ring.. in-between), scaled to the window like the direct path
+    public void PresentImage(int image) { DrawImage(image); Flip(); }
+
+    // Paced presents in two steps: draw into the back buffer a little early, then only Flip at the exact time (a short call)
+    public void Flip() => sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
+
+    public void DrawImage(int image)
     {
         Resize();
         float s = Math.Min((float)bw / rw, (float)bh / rh);
         int dw = (int)(rw * s), dh = (int)(rh * s);
         if (dw != bw || dh != bh) ctx.ClearRenderTargetView(rtv!, new Vortice.Mathematics.Color4(0f, 0f, 0f, 1f));
-        Pass(rtv!, (bw - dw) / 2, (bh - dh) / 2, dw, dh, Scaler switch { 1 => psScPoint!, 2 => psScLinear!, _ => psScCubic! }, mid ? srvMid : srvCur);
-        sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
+        Pass(rtv!, (bw - dw) / 2, (bh - dh) / 2, dw, dh, Scaler switch { 1 => psScPoint!, 2 => psScLinear!, _ => psScCubic! }, image < Ring ? srvRgb[image] : srvMidR[image - Ring]);
+        ctx.Flush(); // start the GPU on it now, so it is done by the time of the flip
     }
 }

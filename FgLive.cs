@@ -1,0 +1,84 @@
+// The real IFgHost: Renderer + FrameGen behind the scheduler, plus its present thread. Used by the app and by the offline
+// harness (which feeds frames from files), so both run the same code. Every D3D11 call holds Renderer.Gate: the present
+// thread shares the immediate context. The model run itself (DirectML, its own device) runs outside the lock.
+sealed class FgLive : IFgHost, IDisposable
+{
+    readonly Renderer r;
+    readonly FrameGen fg;
+    public readonly FgPresenter Presenter;
+    public readonly FgScheduler Scheduler;
+    readonly string? logPath;
+    IntPtr data; int pitch, fw, fh; bool yuy2;
+    public bool Steady;
+    // where present time goes: waiting for the capture thread's GPU work (lock) and the Present call itself
+    readonly object times = new();
+    readonly List<double> lockWait = new(), presentCall = new();
+    public (double waitP50, double waitP99, double callP50, double callP99) TakePresentTimes()
+    {
+        lock (times)
+        {
+            static double P(List<double> l, double q) { if (l.Count == 0) return 0; var a = l.ToArray(); Array.Sort(a); return a[Math.Min(a.Length - 1, (int)(a.Length * q))]; }
+            var r = (P(lockWait, .5), P(lockWait, .99), P(presentCall, .5), P(presentCall, .99));
+            lockWait.Clear(); presentCall.Clear();
+            return r;
+        }
+    }
+
+    public FgLive(Renderer r, FrameGen fg, string? logPath)
+    {
+        this.r = r; this.fg = fg; this.logPath = logPath;
+        Presenter = new FgPresenter(Renderer.Ring * 2,
+            img => { lock (r.Gate) r.DrawImage(img); },
+            () =>
+            {
+                double t0 = Pacer.Now;
+                lock (r.Gate)
+                {
+                    double t1 = Pacer.Now;
+                    r.Flip();
+                    double t2 = Pacer.Now;
+                    lock (times) { lockWait.Add(t1 - t0); presentCall.Add(t2 - t1); }
+                }
+            }, r.Shown, () => r.LastPresentCount);
+        Scheduler = new FgScheduler(this, Presenter);
+    }
+
+    // The sample the next OnSample call is about (valid only during that call)
+    public void SetSample(IntPtr data, int pitch, int fw, int fh, bool yuy2) { this.data = data; this.pitch = pitch; this.fw = fw; this.fh = fh; this.yuy2 = yuy2; }
+
+    // The context is held only for short steps, and never just before a queued flip (Presenter.Clear), so presents stay on time
+    public void Upload()
+    {
+        Presenter.Clear(1.0);
+        lock (r.Gate) r.NewFrameSubmit(data, pitch, fw, fh, yuy2);
+        var half = fg.Next();
+        double until = Pacer.Now + 50;
+        while (true)
+        {
+            lock (r.Gate) if (r.ReadHalf(half, Pacer.Now > until)) break;
+            Thread.SpinWait(200); // the GPU needs ~1-2 ms for the conversion
+        }
+    }
+    public bool IsCut() => fg.IsCut();
+    public int CurReal => r.CurReal;
+
+    public void Generate(float t, int slot)
+    {
+        fg.Run(t);
+        Presenter.Clear(1.5);
+        lock (r.Gate) r.Interpolate(fg.Flow, fg.Mask, Steady, slot);
+    }
+
+    public void Direct() { Presenter.Flush(); lock (r.Gate) r.Draw(data, pitch, fw, fh, yuy2); }
+    public void Truth() { lock (r.Gate) r.Truth(data, pitch, fw, fh, yuy2); }
+    public void Score(int slot, int real) { lock (r.Gate) r.Score(slot, real); }
+    public (double gen, double rep)? ReadScore(bool wait) { lock (r.Gate) return r.ReadScore(wait); }
+
+    public void Log(string line)
+    {
+        if (logPath == null) return;
+        try { Directory.CreateDirectory(Path.GetDirectoryName(logPath)!); File.AppendAllText(logPath, line + Environment.NewLine); } catch { }
+    }
+
+    public void Dispose() => Presenter.Dispose();
+}
