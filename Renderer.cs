@@ -112,6 +112,9 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
 
     public void SetTarget(int w, int h) { tw = Math.Max(1, w); th = Math.Max(1, h); }
 
+    // The monitor the window is on (for DisplayClock); null while DXGI cannot tell
+    public IDXGIOutput? Output() { try { return sc.GetContainingOutput(); } catch { return null; } }
+
     void MakeRtv()
     {
         using var bb = sc.GetBuffer<ID3D11Texture2D>(0);

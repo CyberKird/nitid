@@ -57,7 +57,13 @@ sealed class FgScheduler
     double lagTarget = 12; // Lag glides here at 0.1 ms per slot, so D never jumps (a jump would bend the motion and the timesteps)
     public static bool Debug = Environment.GetEnvironmentVariable("FGDEBUG") == "1";
     public int ActiveRate => active == 0 ? Rate : active;
-    public double Period => 1000.0 / ActiveRate;
+    // Display lock: slots sit on the compositor's refreshes, the period a whole number of refreshes nearest the chosen rate
+    // (144 Hz: 60 and 90 -> 72 fps, 120 -> 144), so every frame gets the same time on screen even without FreeSync
+    public bool DisplayLock;
+    const double Lead = 2.0; // present this long before the refresh, so the compositor always picks it up for that one
+    bool Locked => DisplayLock && DisplayClock.Ok;
+    public double Period => Locked ? DisplayClock.Refresh * Math.Max(1, Math.Round(1000.0 / ActiveRate / DisplayClock.Refresh)) : 1000.0 / ActiveRate;
+    public double OutFps => 1000.0 / Period;
     public double Delay => Source - Period + Lag;
     public bool PassThrough => passThrough;
 
@@ -137,6 +143,20 @@ sealed class FgScheduler
     void Lock(double target)
     {
         double p = Period;
+        if (Locked)
+        {
+            // the grid follows the screen, not the real frames: their content lands between slots and is made at its time
+            if (double.IsNaN(nextSlot))
+            {
+                double first = Math.Max(target, pres.LastAt + p);
+                nextSlot = DisplayClock.Nearest(first + Lead) - Lead;
+                if (nextSlot < first - 0.5) nextSlot += DisplayClock.Refresh;
+                phaseErr = 0; pres.Gap();
+                return;
+            }
+            phaseErr = DisplayClock.Nearest(nextSlot + Lead) - Lead - nextSlot; // within half a refresh
+            return;
+        }
         if (double.IsNaN(nextSlot))
         {
             nextSlot = Math.Max(target, pres.LastAt + p); // first frame of a run: start the grid on it

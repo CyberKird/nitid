@@ -37,8 +37,9 @@ sealed class Settings
     {
         Auto = on;
         if (!on) return;
-        Scaler = 3; SkipDupes = true; Vsync = false; SteadyHud = false;
+        Scaler = 3; SkipDupes = true; Vsync = false; SteadyHud = false; PaceToDisplay = true;
     }
+    public bool PaceToDisplay { get; set; } = true; // frame generation slots on the monitor's refreshes (even on-screen time without FreeSync)
     public bool SteadyHud { get; set; } // keep pixels that did not change between real frames (H); off: RIFE alone scored better in tests
     public bool Exclusive { get; set; } // exclusive fullscreen, needed for AMD AFMF on RX 6000
     public bool Stats { get; set; }
@@ -149,6 +150,7 @@ sealed class SettingsForm : Form
         ckAuto = Check(t, "Auto (A): frame generation and output rate picked from what is on screen", cfg.Auto, v => cfg.SetAuto(v), false, false);
         ckFg = Check(t, "Frame generation for 30 fps games (RIFE, G)", cfg.FrameGen, v => { cfg.FrameGen = v; cfg.Auto = false; }, false, false);
         ckTest = Check(t, "Frame generation test mode (P): a 60 fps source shown as 30 + generated frames, with a score", cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }, false, false);
+        Check(t, "Frame generation paced to the monitor refresh (smooth even when Windows composes the window)", cfg.PaceToDisplay, v => cfg.PaceToDisplay = v, false, false);
         Check(t, "Exclusive fullscreen (for AMD Fluid Motion Frames, off by default)", cfg.Exclusive, v => cfg.Exclusive = v, false, false);
         Check(t, "VSync (off = lowest latency, may tear)", cfg.Vsync, v => cfg.Vsync = v, false, false);
         Check(t, "Show stats overlay", cfg.Stats, v => cfg.Stats = v, false, false);

@@ -24,6 +24,19 @@ static class Program
         timeBeginPeriod(1);
         if (args.Length >= 3 && args[0] == "--fgtest") { FgTest.Run(args[1], args[2], args.Length < 4 || args[3] != "nohud"); return; }
         if (args.Length >= 3 && args[0] == "--scaletest") { ScaleTest.Run(args[1], args[2]); return; }
+        if (args.Length >= 1 && args[0] == "--displayinfo")
+        {
+            using var f = Vortice.DXGI.DXGI.CreateDXGIFactory1<Vortice.DXGI.IDXGIFactory1>();
+            for (uint i = 0; f.EnumAdapters1(i, out var ad).Success; i++)
+                using (ad)
+                    for (uint j = 0; ad.EnumOutputs(j, out var o).Success; j++)
+                        using (o) using (var o6 = o.QueryInterfaceOrNull<Vortice.DXGI.IDXGIOutput6>())
+                        {
+                            var d = o6?.Description1;
+                            Console.WriteLine($"{ad.Description1.Description} | {o.Description.DeviceName} | colour space {d?.ColorSpace} | bits {d?.BitsPerColor} | max nits {d?.MaxLuminance}");
+                        }
+            return;
+        }
         if (args.Length >= 2 && args[0] == "--audiotest") { AudioTest.Run(args[1]); return; }
         if (args.Length >= 1 && args[0].StartsWith("--fg")) { Environment.ExitCode = FgHarness.Run(args); return; }
         Application.Run(new PreviewForm(args));
@@ -91,6 +104,7 @@ sealed class PreviewForm : Form
 
         ApplyMode();
         renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler, Sharpness = cfg.FsrSharpness };
+        DisplayClock.Start(renderer.Output);
         RestartAudio();
         thread = new Thread(CaptureLoop) { IsBackground = true, Name = "capture" };
         thread.Start();
@@ -397,6 +411,7 @@ sealed class PreviewForm : Form
                 sch.Rate = auto ? 120 : Settings.ValidRate(cfg.OutputRate); // Auto: up to 120, the fallback finds what fits
                 sch.TestMode = cfg.FgTest;
                 sch.Auto = auto;
+                sch.DisplayLock = cfg.PaceToDisplay;
                 if (!fgOn || testOn != cfg.FgTest || autoOn != auto) { sch.Reset(); fgOn = true; testOn = cfg.FgTest; autoOn = auto; }
                 live.SetSample(p, pitch, fw, fh, yuy2);
                 bool isNew = IsNew(cur);
@@ -440,7 +455,7 @@ sealed class PreviewForm : Form
                         gen = ps.presented;
                         string disp = ps.disp is { } d ? $"display p50 {d.p50:F2} p99 {d.p99:F2}" : "display n/a";
                         fgLine = sch.PassThrough ? $"\nframe gen {fgNote}: content changes every frame, shown directly"
-                            : $"\nframe gen {fgNote}: output {sch.ActiveRate} fps{(sch.ActiveRate != sch.Rate ? $" (fallback from {sch.Rate}: {sch.FallbackNote})" : "")}   delay {sch.Delay:F1} ms (lag {sch.Lag:F1})"
+                            : $"\nframe gen {fgNote}: output {sch.OutFps:F0} fps{(sch.DisplayLock && DisplayClock.Ok ? $" on {1000 / DisplayClock.Refresh:F0} Hz refreshes" : "")}{(sch.ActiveRate != sch.Rate ? $" (fallback from {sch.Rate}: {sch.FallbackNote})" : "")}   delay {sch.Delay:F1} ms (lag {sch.Lag:F1})"
                             + $"\n  generated {g}/s   late {lt}   held {holds}   cuts {cuts}   skipped {skipped}   steady HUD {(cfg.SteadyHud ? "on" : "off")}"
                             + $"\n  pacing jitter p50 {ps.jit.p50:F2} p99 {ps.jit.p99:F2} ms ({disp})   over 1 ms {ps.overdue}   dropped {ps.dropped}   clock {clock.Source}";
                         if (sch.TestMode) fgLine += "\n  test mode: " + sch.ScoreText;

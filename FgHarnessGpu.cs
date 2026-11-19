@@ -152,6 +152,20 @@ static partial class FgHarness
             var x = Run(auto ? 600 : 360, false, rate, false, auto);
             Console.WriteLine($"  {(auto ? "Auto" : rate + " out")}: active {sch.ActiveRate}, generated {x.gen}, late {x.late}, presented {x.presented}, jitter p50 {x.jit.Item1:F3} p99 {x.jit.Item2:F3} max {x.jit.Item3:F2} ms, delay {sch.Delay:F1} ms (lag {sch.Lag:F1}), fallbacks {sch.Fallbacks} {sch.FallbackNote}{(auto ? ", \"" + x.note + "\"" : "")}");
         }
+        // display lock: slots on the compositor's refreshes (what the app does by default)
+        DisplayClock.Start(r.Output); Pacer.WaitUntil(Pacer.Now + 600);
+        Console.WriteLine($"display clock: ok {DisplayClock.Ok}, refresh {DisplayClock.Refresh:F3} ms ({1000 / DisplayClock.Refresh:F1} Hz)");
+        Check(DisplayClock.Ok, "DwmGetCompositionTimingInfo reads the refresh");
+        sch.DisplayLock = true;
+        {
+            var x = Run(360, false, 60, false, false);
+            double k = sch.Period / DisplayClock.Refresh;
+            double off = DisplayClock.Nearest(live.Presenter.LastAt + 2.0) - 2.0 - live.Presenter.LastAt;
+            Console.WriteLine($"  60 locked: output {sch.OutFps:F1} fps ({k:F3} refreshes per frame), generated {x.gen}, late {x.late}, presented {x.presented}, jitter p50 {x.jit.Item1:F3} p99 {x.jit.Item2:F3} max {x.jit.Item3:F2} ms, last present {off:F2} ms from its refresh slot, delay {sch.Delay:F1} ms");
+            Check(Math.Abs(k - Math.Round(k)) < 1e-6, "locked period is a whole number of refreshes");
+            Check(Math.Abs(off) < 1.0, "presents sit on the refresh grid");
+        }
+        sch.DisplayLock = false;
         live.Dispose();
         foreach (var p in pins) p.Free();
         fg.Dispose(); r.Dispose(); form.Dispose();
