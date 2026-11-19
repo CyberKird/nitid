@@ -408,7 +408,7 @@ sealed class PreviewForm : Form
                 var sch = live.Scheduler;
                 bool auto = cfg.Auto && !cfg.FgTest;
                 live.Steady = cfg.SteadyHud;
-                sch.Rate = auto ? 120 : Settings.ValidRate(cfg.OutputRate); // Auto: up to 120, the fallback finds what fits
+                sch.Rate = auto ? (cfg.PaceToDisplay ? 90 : 120) : Settings.ValidRate(cfg.OutputRate); // locked: 90 -> 72 fps on 144 Hz; 144 fps cost ~12 ms more delay and most of the GPU // Auto: up to 120, the fallback finds what fits
                 sch.TestMode = cfg.FgTest;
                 sch.Auto = auto;
                 sch.DisplayLock = cfg.PaceToDisplay;
