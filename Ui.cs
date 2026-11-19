@@ -7,8 +7,22 @@ sealed class Settings
     public string Monitor { get; set; } = ""; // Screen.DeviceName, "" = auto (secondary monitor)
     public bool Fullscreen { get; set; } = true;
     public bool Vsync { get; set; }
-    public int Scaler { get; set; } // 0 = bicubic (default), 1 = pixel-exact, 2 = bilinear
+    public int Scaler { get; set; } = 3; // 0 = bicubic, 1 = pixel-exact, 2 = bilinear, 3 = AMD FSR 1 (default)
+    public float FsrSharpness { get; set; } = DefaultSharpness; // RCAS stops: 0 = AMD's maximum, each stop halves it
+
+    // FSR sharpening presets, softest first. Mild by default (the user dislikes over-sharpened pictures).
+    public const float DefaultSharpness = 1.0f;
+    public static readonly float[] SharpnessSteps = [2.0f, 1.5f, 1.0f, 0.5f, 0.2f];
+    public static readonly string[] SharpnessNames = ["very light", "light", "mild", "medium", "strong"];
+    public static int SharpnessIndex(float stops)
+    {
+        int best = 0;
+        for (int i = 1; i < SharpnessSteps.Length; i++) if (Math.Abs(SharpnessSteps[i] - stops) < Math.Abs(SharpnessSteps[best] - stops)) best = i;
+        return best;
+    }
     public bool Audio { get; set; } // opt-in: plays the capture card audio from this process (Discord window share carries it)
+    public bool AudioSync { get; set; } = true; // delay the played audio by the measured video delay so sound matches the picture
+    public int AudioOffsetMs { get; set; } // manual fine tuning on top of the measured delay, -100..+100 ms
     public string AudioIn { get; set; } = "HD60 S Audio"; // part of the endpoint name
     public string AudioOut { get; set; } = ""; // "" = Windows default output
     public bool SkipDupes { get; set; } = true;
@@ -69,7 +83,7 @@ sealed class SettingsForm : Form
     readonly Func<string[]> devices;
     readonly Func<Fmt[]> formats;
     readonly Action<bool, bool> apply; // (restart capture, relayout window)
-    readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbAIn = Combo(), cbAOut = Combo();
+    readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbSharp = Combo(), cbAIn = Combo(), cbAOut = Combo();
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 1000 };
     string seen = "";
     bool loading;
@@ -95,9 +109,14 @@ sealed class SettingsForm : Form
         Row(t, "Monitor", cbMonitor);
         Row(t, "Window mode", cbMode);
         Row(t, "Scaling", cbScale);
+        Row(t, "FSR sharpening", cbSharp);
         Row(t, "Audio input", cbAIn);
         Row(t, "Audio output", cbAOut);
         Check(t, "Play capture audio (off by default)", cfg.Audio, v => cfg.Audio = v, false, false);
+        Check(t, "Keep audio in sync with the picture (delays the sound by the video delay)", cfg.AudioSync, v => cfg.AudioSync = v, false, false);
+        var offset = new NumericUpDown { Minimum = -100, Maximum = 100, Increment = 5, Value = Math.Clamp(cfg.AudioOffsetMs, -100, 100), BackColor = Field, ForeColor = Color.White, Width = 90, Margin = new Padding(0, 6, 0, 6) };
+        offset.ValueChanged += (_, _) => { cfg.AudioOffsetMs = (int)offset.Value; apply(false, false); };
+        Row(t, "Audio sync offset (ms, + = later)", offset);
         Check(t, "Skip repeated frames (window follows the game framerate, for Lossless Scaling)", cfg.SkipDupes, v => cfg.SkipDupes = v, false, false);
         Check(t, "Exclusive fullscreen (for AMD Fluid Motion Frames, off by default)", cfg.Exclusive, v => cfg.Exclusive = v, false, false);
         Check(t, "VSync (off = lowest latency, may tear)", cfg.Vsync, v => cfg.Vsync = v, false, false);
@@ -109,14 +128,19 @@ sealed class SettingsForm : Form
         Controls.Add(t);
 
         cbMode.Items.AddRange(["Fullscreen (borderless)", "1080p window (for Lossless Scaling)"]);
-        cbScale.Items.AddRange(["Bicubic (sharp and smooth, best for 1080p to 4K)", "Pixel-exact (blocky, only for integer scale)", "Bilinear (soft)"]);
+        // listed in the order of PreviewForm's S key: FSR 1, bicubic, pixel-exact, bilinear
+        int[] order = [3, 0, 1, 2];
+        cbScale.Items.AddRange(["AMD FSR 1 (edge-aware upscale + light sharpening, best for 1080p to 4K)", "Bicubic (sharp and smooth)", "Pixel-exact (blocky, only for integer scale)", "Bilinear (soft)"]);
+        cbSharp.Items.AddRange(Settings.SharpnessNames.Select(n => (object)(char.ToUpper(n[0]) + n[1..] + (n == "mild" ? " (default)" : ""))).ToArray());
         cbMode.SelectedIndex = cfg.Fullscreen ? 0 : 1;
-        cbScale.SelectedIndex = Math.Clamp(cfg.Scaler, 0, 2);
+        cbScale.SelectedIndex = Math.Max(0, Array.IndexOf(order, cfg.Scaler));
+        cbSharp.SelectedIndex = Settings.SharpnessIndex(cfg.FsrSharpness);
         cbDevice.SelectedIndexChanged += (_, _) => { if (!loading && cbDevice.SelectedItem is string s) { cfg.Device = s; apply(true, false); } };
         cbFormat.SelectedIndexChanged += (_, _) => { if (!loading) { cfg.VideoFormat = cbFormat.SelectedIndex <= 0 ? "" : formats()[cbFormat.SelectedIndex - 1].Key; apply(true, false); } };
         cbMonitor.SelectedIndexChanged += (_, _) => { if (!loading) { cfg.Monitor = cbMonitor.SelectedIndex <= 0 ? "" : Screen.AllScreens[cbMonitor.SelectedIndex - 1].DeviceName; apply(false, true); } };
         cbMode.SelectedIndexChanged += (_, _) => { cfg.Fullscreen = cbMode.SelectedIndex == 0; apply(false, true); };
-        cbScale.SelectedIndexChanged += (_, _) => { cfg.Scaler = cbScale.SelectedIndex; apply(false, false); };
+        cbScale.SelectedIndexChanged += (_, _) => { cfg.Scaler = order[cbScale.SelectedIndex]; apply(false, false); };
+        cbSharp.SelectedIndexChanged += (_, _) => { cfg.FsrSharpness = Settings.SharpnessSteps[cbSharp.SelectedIndex]; apply(false, false); };
         var ai = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Capture); var ao = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Render);
         cbAIn.Items.AddRange(ai); cbAIn.SelectedIndex = Math.Max(0, Array.FindIndex(ai, n => n.Contains(cfg.AudioIn, StringComparison.OrdinalIgnoreCase)));
         cbAOut.Items.Add("Windows default"); cbAOut.Items.AddRange(ao); cbAOut.SelectedIndex = cfg.AudioOut == "" ? 0 : Math.Max(0, Array.FindIndex(ao, n => n.Contains(cfg.AudioOut, StringComparison.OrdinalIgnoreCase)) + 1);
