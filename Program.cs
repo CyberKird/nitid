@@ -215,6 +215,7 @@ sealed class PreviewForm : Form
             Item("Auto (frame generation and rate from what is on screen)", cfg.Auto, ToggleAuto, "A"),
             Item($"Frame generation output: {cfg.OutputRate} fps", false, CycleRate, "O"),
             Item("Frame generation test mode (score)", cfg.FgTest, ToggleTest, "P"),
+            Item("Pace frame generation to the monitor (60/90 -> 72, 120 -> 144 on 144 Hz)", cfg.PaceToDisplay, () => { cfg.PaceToDisplay = !cfg.PaceToDisplay; Apply(false, false); }, "K"),
             Item("Steady HUD (frame generation)", cfg.SteadyHud, () => { cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); }, "H"),
             Item("Exclusive fullscreen (AMD AFMF)", cfg.Exclusive, () => { cfg.Exclusive = !cfg.Exclusive; Apply(false, false); }, "E"),
             Item("Show stats", cfg.Stats, () => { cfg.Stats = !cfg.Stats; Apply(false, false); }, "I"),
@@ -260,6 +261,7 @@ sealed class PreviewForm : Form
             case Keys.O: CycleRate(); return true;
             case Keys.P: ToggleTest(); return true;
             case Keys.H: cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); return true;
+            case Keys.K: cfg.PaceToDisplay = !cfg.PaceToDisplay; Apply(false, false); return true;
             case Keys.E: cfg.Exclusive = !cfg.Exclusive; Apply(false, false); return true;
             case Keys.I: cfg.Stats = !cfg.Stats; Apply(false, false); return true;
             case Keys.T: cfg.TopMost = !cfg.TopMost; Apply(false, false); return true;

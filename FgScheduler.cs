@@ -62,9 +62,9 @@ sealed class FgScheduler
     public bool DisplayLock;
     const double Lead = 2.0; // present this long before the refresh, so the compositor always picks it up for that one
     bool Locked => DisplayLock && DisplayClock.Ok;
-    // On a fast monitor (over ~110 Hz) at least 2 refreshes per frame: every refresh (144 fps) was measured live at ~40
-    // presents a second with gaps up to 120 ms (the GPU cannot make 4 in-between frames per real one in time).
-    public double Period => Locked ? DisplayClock.Refresh * Math.Max(DisplayClock.Refresh < 9 ? 2 : 1, Math.Round(1000.0 / ActiveRate / DisplayClock.Refresh)) : 1000.0 / ActiveRate;
+    // The user's rate decides (144 Hz: 60 and 90 -> 72, 120 -> 144); Auto stays at or below 90 when locked (Program), since
+    // every refresh (144 fps) was measured live at ~40 presents a second with gaps up to 120 ms on this GPU.
+    public double Period => Locked ? DisplayClock.Refresh * Math.Max(1, Math.Round(1000.0 / ActiveRate / DisplayClock.Refresh)) : 1000.0 / ActiveRate;
     public double OutFps => 1000.0 / Period;
     public double Delay => Source - Period + Lag;
     public bool PassThrough => passThrough;

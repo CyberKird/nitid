@@ -111,7 +111,7 @@ sealed class SettingsForm : Form
     readonly Func<Fmt[]> formats;
     readonly Action<bool, bool> apply; // (restart capture, relayout window)
     readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbSharp = Combo(), cbAIn = Combo(), cbAOut = Combo(), cbRate = Combo();
-    CheckBox? ckFg, ckTest, ckAuto;
+    CheckBox? ckFg, ckTest, ckAuto, ckPace;
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 1000 };
     string seen = "";
     bool loading;
@@ -150,7 +150,7 @@ sealed class SettingsForm : Form
         ckAuto = Check(t, "Auto (A): frame generation and output rate picked from what is on screen", cfg.Auto, v => cfg.SetAuto(v), false, false);
         ckFg = Check(t, "Frame generation for 30 fps games (RIFE, G)", cfg.FrameGen, v => { cfg.FrameGen = v; cfg.Auto = false; }, false, false);
         ckTest = Check(t, "Frame generation test mode (P): a 60 fps source shown as 30 + generated frames, with a score", cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }, false, false);
-        Check(t, "Frame generation paced to the monitor refresh (smooth even when Windows composes the window)", cfg.PaceToDisplay, v => cfg.PaceToDisplay = v, false, false);
+        ckPace = Check(t, "Frame generation paced to the monitor (K): 60/90 -> 72 fps, 120 -> 144 fps on 144 Hz; off = exactly the rate below", cfg.PaceToDisplay, v => cfg.PaceToDisplay = v, false, false);
         Check(t, "Exclusive fullscreen (for AMD Fluid Motion Frames, off by default)", cfg.Exclusive, v => cfg.Exclusive = v, false, false);
         Check(t, "VSync (off = lowest latency, may tear)", cfg.Vsync, v => cfg.Vsync = v, false, false);
         Check(t, "Show stats overlay", cfg.Stats, v => cfg.Stats = v, false, false);
@@ -213,6 +213,7 @@ sealed class SettingsForm : Form
         if (ckFg != null) ckFg.Checked = cfg.FrameGen;
         if (ckTest != null) ckTest.Checked = cfg.FgTest;
         if (ckAuto != null) ckAuto.Checked = cfg.Auto;
+        if (ckPace != null) ckPace.Checked = cfg.PaceToDisplay;
         if (!cbScale.DroppedDown) cbScale.SelectedIndex = Math.Max(0, Array.IndexOf(ScaleOrder, cfg.Scaler));
         loading = false;
     }
