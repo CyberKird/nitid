@@ -4,8 +4,11 @@ using System.Text;
 using Vortice.MediaFoundation;
 
 // Elgato HD60 S low-latency preview. Right click = menu, F2 = settings. Keys: F fullscreen, L 1080p window for
-// Lossless Scaling, V vsync, S scaler (FSR 1 / bicubic / pixel-exact / bilinear), R FSR sharpening, I stats, T always on top, G frame generation (RIFE), H steady HUD, Esc quit.
-// Self-tests: --fgtest <dir> <name> [nohud] (FgTest.cs), --scaletest <dir> <names> (ScaleTest.cs), --audiotest <dir> (AudioTest.cs).
+// Lossless Scaling, V vsync, S scaler (FSR 1 / bicubic / pixel-exact / bilinear), R FSR sharpening, I stats, T always on top,
+// G frame generation (RIFE), O output rate 60/90/120, P frame generation test mode (score), A auto (frame generation and rate
+// picked live), H steady HUD, Esc quit.
+// Self-tests: --fgtest <dir> <name> [nohud] (FgTest.cs), --scaletest <dir> <names> (ScaleTest.cs), --audiotest <dir> (AudioTest.cs),
+// --fgsched, --fgquality <dir>, --fgtestmode <dir> (FgHarness.cs).
 // Args: --device <name part>, --monitor <n>, --ls (start in 1080p window), --stats
 static class Program
 {
@@ -22,6 +25,7 @@ static class Program
         if (args.Length >= 3 && args[0] == "--fgtest") { FgTest.Run(args[1], args[2], args.Length < 4 || args[3] != "nohud"); return; }
         if (args.Length >= 3 && args[0] == "--scaletest") { ScaleTest.Run(args[1], args[2]); return; }
         if (args.Length >= 2 && args[0] == "--audiotest") { AudioTest.Run(args[1]); return; }
+        if (args.Length >= 1 && args[0].StartsWith("--fg")) { Environment.ExitCode = FgHarness.Run(args); return; }
         Application.Run(new PreviewForm(args));
     }
 
@@ -52,6 +56,8 @@ sealed class PreviewForm : Form
     volatile string[] devices = [];
     volatile Fmt[] formats = [];
     FrameGen? fg; // created on the capture thread the first time frame generation is on
+    FgLive? live;
+    static readonly string TestLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "fg-test.log");
     bool fgFailed;
     string fgNote = "";
 
@@ -122,6 +128,11 @@ sealed class PreviewForm : Form
     static readonly int[] ScalerOrder = [3, 0, 1, 2]; // S cycles FSR 1 -> bicubic -> pixel-exact -> bilinear
     void CycleScaler() { cfg.Scaler = ScalerOrder[(Array.IndexOf(ScalerOrder, cfg.Scaler) + 1) % ScalerOrder.Length]; Apply(false, false); }
     void CycleSharpness() { cfg.FsrSharpness = Settings.SharpnessSteps[(Settings.SharpnessIndex(cfg.FsrSharpness) + 1) % Settings.SharpnessSteps.Length]; Apply(false, false); }
+    // Any manual frame generation choice turns Auto off (saved with it)
+    void CycleRate() { cfg.OutputRate = cfg.OutputRate == 60 ? 90 : cfg.OutputRate == 90 ? 120 : 60; cfg.Auto = false; Apply(false, false); }
+    void ToggleFg() { cfg.FrameGen = !cfg.FrameGen; cfg.Auto = false; Apply(false, false); }
+    void ToggleTest() { cfg.FgTest = !cfg.FgTest; cfg.Auto = false; Apply(false, false); }
+    void ToggleAuto() { cfg.Auto = !cfg.Auto; Apply(false, false); }
 
     // Reopen the audio bridge only when its settings changed; starts off the UI thread, failure only shows in the stats
     AudioBridge? audio;
@@ -186,7 +197,10 @@ sealed class PreviewForm : Form
             Item("Play capture audio", cfg.Audio, () => { cfg.Audio = !cfg.Audio; Apply(false, false); }),
             Item("Audio in sync with the picture", cfg.AudioSync, () => { cfg.AudioSync = !cfg.AudioSync; Apply(false, false); }),
             Item("Skip repeated frames", cfg.SkipDupes, () => { cfg.SkipDupes = !cfg.SkipDupes; Apply(false, false); }, "D"),
-            Item("Frame generation 30 -> 60 (RIFE)", cfg.FrameGen, () => { cfg.FrameGen = !cfg.FrameGen; Apply(false, false); }, "G"),
+            Item("Frame generation for 30 fps games (RIFE)", cfg.FrameGen, ToggleFg, "G"),
+            Item("Auto (frame generation and rate from what is on screen)", cfg.Auto, ToggleAuto, "A"),
+            Item($"Frame generation output: {cfg.OutputRate} fps", false, CycleRate, "O"),
+            Item("Frame generation test mode (score)", cfg.FgTest, ToggleTest, "P"),
             Item("Steady HUD (frame generation)", cfg.SteadyHud, () => { cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); }, "H"),
             Item("Exclusive fullscreen (AMD AFMF)", cfg.Exclusive, () => { cfg.Exclusive = !cfg.Exclusive; Apply(false, false); }, "E"),
             Item("Show stats", cfg.Stats, () => { cfg.Stats = !cfg.Stats; Apply(false, false); }, "I"),
@@ -227,7 +241,10 @@ sealed class PreviewForm : Form
             case Keys.S: CycleScaler(); return true;
             case Keys.R: CycleSharpness(); return true;
             case Keys.D: cfg.SkipDupes = !cfg.SkipDupes; Apply(false, false); return true;
-            case Keys.G: cfg.FrameGen = !cfg.FrameGen; Apply(false, false); return true;
+            case Keys.G: ToggleFg(); return true;
+            case Keys.A: ToggleAuto(); return true;
+            case Keys.O: CycleRate(); return true;
+            case Keys.P: ToggleTest(); return true;
             case Keys.H: cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); return true;
             case Keys.E: cfg.Exclusive = !cfg.Exclusive; Apply(false, false); return true;
             case Keys.I: cfg.Stats = !cfg.Stats; Apply(false, false); return true;
@@ -241,6 +258,7 @@ sealed class PreviewForm : Form
         running = false;
         lock (audioLock) audio?.Dispose();
         thread.Join(1500);
+        live?.Dispose();
         base.OnFormClosing(e);
         Environment.Exit(0);
     }
@@ -250,9 +268,9 @@ sealed class PreviewForm : Form
     volatile float videoDelay = -1;
     // What the audio should wait: the video delay plus the user's offset when sync is on, nothing when off (-1 = not measured yet)
     double AudioTarget() => !cfg.AudioSync ? 0 : videoDelay < 0 ? -1 : Math.Max(0, videoDelay + cfg.AudioOffsetMs);
-    void Presented(long arrival)
+    void Presented(double delayMs)
     {
-        float ms = (float)((Stopwatch.GetTimestamp() - arrival) * 1000.0 / Stopwatch.Frequency);
+        float ms = (float)delayMs;
         videoDelay = videoDelay < 0 ? ms : videoDelay + (ms - videoDelay) * 0.05f;
     }
 
@@ -263,7 +281,7 @@ sealed class PreviewForm : Form
         MediaFactory.MFStartup();
         while (running)
         {
-            try { renderer.Black(); RunDevice(); }
+            try { lock (renderer.Gate) renderer.Black(); RunDevice(); }
             catch (Exception ex) { SetStatus(formats.Length == 0 ? ex.Message : $"{ex.Message}{Environment.NewLine}Device formats: {string.Join(" | ", formats.Select(f => f.Label))}"); }
             if (!restart) Thread.Sleep(1000);
         }
@@ -350,69 +368,41 @@ sealed class PreviewForm : Form
             // framerate and Lossless Scaling sees the real source rate. Sampled compare against the last shown frame.
             bool IsNew(ReadOnlySpan<byte> cur) => repeat.IsNew(cur); // every 5th byte within 6 of the last new frame (RepeatCheck)
 
-            // Frame generation. A 30 fps game arrives as A A B B C C. When B arrives we show mid(A,B), on B's repeat we show B,
-            // both `lag` after their arrival so the 60 steps stay even: the real frame waits about one tick plus lag, not a
-            // whole 30 fps frame. Content that changes every tick (a 60 fps game, menus) passes straight through.
-            bool fgOn = false, haveA = false, lastNew = false, pendingB = false;
-            long arrB = 0; // arrival of the newest real frame (its first copy)
-            double lag = 12; var costs = new List<double>();
-            int gen = 0, cuts = 0, late = 0;
-            void Wait(long until) => PreciseWait.Until(until); // high-resolution timer sleep, spin only the last 0.7 ms
-            long At(long arrival) => arrival + (long)(lag * Stopwatch.Frequency / 1000);
-            void Show(IntPtr p, int pitch, long arrival)
+            // Frame generation: FgScheduler (timing, see there), FgLive (GPU work), FgPresenter (present thread, exact times).
+            // Arrival = when the frame was captured: the driver timestamp (steady capture clock) when it is steadier than the
+            // time ReadSample returned (USB jitter, and late whenever this thread was busy making in-between frames).
+            bool fgOn = false, testOn = false, autoOn = false;
+            int gen = 0;
+            var clock = new ArrivalClock();
+            void Show(IntPtr p, int pitch, double arrival)
             {
                 var cur = new ReadOnlySpan<byte>((void*)p, yuy2 ? pitch * fh : pitch * fh * 3 / 2);
-                bool wantFg = cfg.FrameGen && fw == 1920 && fh == 1080;
+                bool wantFg = (cfg.Auto || cfg.FrameGen || cfg.FgTest) && fw == 1920 && fh == 1080;
                 if (wantFg && fg == null && !fgFailed)
                 {
                     SetStatus("Loading frame generation...");
-                    try { fg = new FrameGen(renderer.AdapterIndex()); fgNote = "RIFE 4.22 lite"; }
+                    try { fg = new FrameGen(renderer.AdapterIndex()); fgNote = "RIFE 4.22 lite"; live = new FgLive(renderer, fg, TestLog); }
                     catch (Exception ex) { fgFailed = true; fgNote = "frame generation failed: " + ex.Message.Split((char)10)[0]; }
                     SetStatus("");
                 }
-                if (!wantFg || fg == null)
+                if (!wantFg || live == null)
                 {
-                    fgOn = haveA = pendingB = false;
-                    if (!cfg.SkipDupes || IsNew(cur)) { renderer.Draw(p, pitch, fw, fh, yuy2); shown++; Presented(arrival); }
+                    if (fgOn) { live?.Scheduler.Reset(); fgOn = false; }
+                    if (!cfg.SkipDupes || IsNew(cur)) { lock (renderer.Gate) renderer.Draw(p, pitch, fw, fh, yuy2); shown++; Presented(Pacer.Now - arrival); }
                     return;
                 }
-                if (!fgOn) { fgOn = true; haveA = pendingB = false; }
+                var sch = live.Scheduler;
+                bool auto = cfg.Auto && !cfg.FgTest;
+                live.Steady = cfg.SteadyHud;
+                sch.Rate = auto ? 120 : Settings.ValidRate(cfg.OutputRate); // Auto: up to 120, the fallback finds what fits
+                sch.TestMode = cfg.FgTest;
+                sch.Auto = auto;
+                if (!fgOn || testOn != cfg.FgTest || autoOn != auto) { sch.Reset(); fgOn = true; testOn = cfg.FgTest; autoOn = auto; }
+                live.SetSample(p, pitch, fw, fh, yuy2);
                 bool isNew = IsNew(cur);
-                if (isNew)
-                {
-                    if (pendingB) { renderer.PresentRgb(false); shown++; pendingB = false; Presented(arrB); } // no repeat came: show B late rather than never
-                    arrB = arrival;
-                    renderer.NewFrame(p, pitch, fw, fh, yuy2, fg.Next());
-                    if (haveA && !lastNew)
-                    {
-                        if (fg.IsCut()) cuts++; // hold A one more tick instead of blending two shots
-                        else
-                        {
-                            fg.Run();
-                            renderer.Interpolate(fg.Flow, fg.Mask, cfg.SteadyHud);
-                            double cost = (Stopwatch.GetTimestamp() - arrival) * 1000.0 / Stopwatch.Frequency;
-                            costs.Add(cost);
-                            if (cost > lag + 1) late++;
-                            Wait(At(arrival));
-                            renderer.PresentRgb(true); gen++;
-                        }
-                        pendingB = true;
-                    }
-                    else { renderer.PresentRgb(false); shown++; Presented(arrival); }
-                    haveA = true;
-                }
-                else if (pendingB)
-                {
-                    Wait(At(arrival));
-                    renderer.PresentRgb(false); shown++; pendingB = false; Presented(arrB);
-                }
-                lastNew = isNew;
-            }
-            // lag follows the 90th percentile of the recent cost (+1 ms), between 4 and 15 ms, so mid frames are rarely late
-            void Retune()
-            {
-                if (costs.Count >= 10) { costs.Sort(); lag = Math.Clamp(costs[(int)(costs.Count * 0.9)] + 1, 4, 15); }
-                costs.Clear();
+                sch.OnSample(arrival, isNew);
+                if (sch.PassThrough) { if (isNew) { shown++; Presented(Pacer.Now - arrival); } }
+                else if (isNew) Presented(sch.Delay + 0.5); // real frames reach the screen D after capture (+ draw and flip)
             }
             while (running && !restart)
             {
@@ -422,32 +412,47 @@ sealed class PreviewForm : Form
                 long t0 = Stopwatch.GetTimestamp();
                 long age = MediaFactory.MFGetSystemTime() - sample.SampleTime;
                 if (age is > 0 and < 5_000_000) { ageSum += age / 10000.0; ages++; }
+                double arrival = clock.Arrival(Pacer.ToMs(t0), age is > 0 and < 5_000_000 ? age / 10000.0 : double.NaN);
                 if (status != "") SetStatus("");
                 using var buf = sample.ConvertToContiguousBuffer();
                 using var b2d = buf.QueryInterfaceOrNull<IMF2DBuffer>();
                 if (b2d != null)
                 {
                     b2d.Lock2D(out IntPtr p, out int pitch);
-                    try { Show(p, pitch, t0); } finally { b2d.Unlock2D(); }
+                    try { Show(p, pitch, arrival); } finally { b2d.Unlock2D(); }
                 }
                 else
                 {
                     buf.Lock(out IntPtr p, out _, out int len);
-                    try { Show(p, yuy2 ? len / fh : len * 2 / (3 * fh), t0); } finally { buf.Unlock(); }
+                    try { Show(p, yuy2 ? len / fh : len * 2 / (3 * fh), arrival); } finally { buf.Unlock(); }
                 }
                 long now = Stopwatch.GetTimestamp();
                 worst = Math.Max(worst, now - last); last = now; frames++;
                 appWorst = Math.Max(appWorst, now - t0); appSum += now - t0;
                 if (sw.ElapsedMilliseconds >= 1000)
                 {
-                    string fgLine = fgOn ? $"\nframe gen {fgNote}: +{gen * 1000.0 / sw.ElapsedMilliseconds:F0} fps   delay {lag:F1} ms   late {late}   cuts {cuts}   steady HUD {(cfg.SteadyHud ? "on" : "off")}"
-                        : cfg.FrameGen ? $"\nframe gen: {(fgFailed ? fgNote : fw == 1920 && fh == 1080 ? "starting" : "needs 1920x1080")}" : "";
-                    Retune();
+                    string fgLine = "";
+                    if (fgOn && live != null)
+                    {
+                        var sch = live.Scheduler;
+                        var (g, lt, holds, cuts, skipped) = sch.TakeStats();
+                        var ps = live.Presenter.TakeStats();
+                        gen = ps.presented;
+                        string disp = ps.disp is { } d ? $"display p50 {d.p50:F2} p99 {d.p99:F2}" : "display n/a";
+                        fgLine = sch.PassThrough ? $"\nframe gen {fgNote}: content changes every frame, shown directly"
+                            : $"\nframe gen {fgNote}: output {sch.ActiveRate} fps{(sch.ActiveRate != sch.Rate ? $" (fallback from {sch.Rate}: {sch.FallbackNote})" : "")}   delay {sch.Delay:F1} ms (lag {sch.Lag:F1})"
+                            + $"\n  generated {g}/s   late {lt}   held {holds}   cuts {cuts}   skipped {skipped}   steady HUD {(cfg.SteadyHud ? "on" : "off")}"
+                            + $"\n  pacing jitter p50 {ps.jit.p50:F2} p99 {ps.jit.p99:F2} ms ({disp})   over 1 ms {ps.overdue}   dropped {ps.dropped}   clock {clock.Source}";
+                        if (sch.TestMode) fgLine += "\n  test mode: " + sch.ScoreText;
+                        if (sch.Auto) fgLine = "\nAuto: " + sch.AutoNote + fgLine;
+                    }
+                    else if (cfg.Auto && !(fw == 1920 && fh == 1080)) fgLine = "\nAuto: direct, not 1080p";
+                    else if (cfg.FrameGen || cfg.FgTest) fgLine = $"\nframe gen: {(fgFailed ? fgNote : fw == 1920 && fh == 1080 ? "starting" : "needs 1920x1080")}";
                     audio?.SetVideoDelay(AudioTarget());
                     string audioLine = audio is { } a ? $"audio {a.PeakDb:F0} dB   delay {a.DelayMs:F0} ms ({(cfg.AudioSync ? $"video {videoDelay:F0} ms{(cfg.AudioOffsetMs != 0 ? $" {cfg.AudioOffsetMs:+0;-0} ms" : "")}" : "sync off")}){(a.Underruns > 0 ? $"   underruns {a.Underruns}" : "")}" : audioNote;
                     statsText = $"{fw}x{fh}   {(shown + gen) * 1000.0 / sw.ElapsedMilliseconds:F1} fps (capture {frames * 1000.0 / sw.ElapsedMilliseconds:F0})\nworst frame gap {worst * 1000.0 / Stopwatch.Frequency:F1} ms\napp {appSum * 1000.0 / Stopwatch.Frequency / Math.Max(1, frames):F1} ms (worst {appWorst * 1000.0 / Stopwatch.Frequency:F1})   driver age {(ages > 0 ? (ageSum / ages).ToString("F1") + " ms" : "n/a")}\nvsync {(renderer.Vsync ? "on" : "off")}   scaling {ScalerNames[cfg.Scaler]}{(cfg.Scaler == 3 ? $" ({Settings.SharpnessNames[Settings.SharpnessIndex(cfg.FsrSharpness)]} sharpening)" : "")}\n{audioLine}{fgLine}";
                     if (cfg.Stats) BeginInvoke(UpdateHud);
-                    frames = 0; shown = 0; gen = 0; late = 0; cuts = 0; worst = 0; appWorst = 0; appSum = 0; ageSum = 0; ages = 0; sw.Restart();
+                    frames = 0; shown = 0; gen = 0; worst = 0; appWorst = 0; appSum = 0; ageSum = 0; ages = 0; sw.Restart();
                 }
             }
         }

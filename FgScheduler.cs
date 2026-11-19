@@ -1,0 +1,294 @@
+// Frame generation scheduler (capture thread). A 30 fps game on the 60 Hz signal arrives as A A B B; real frames get the time
+// they first arrived (capture clock). Output runs on a fixed grid of slots, 60, 90 or 120 per second, and every slot shows the
+// picture of the moment slot - D: a real frame when one falls on it, else an in-between frame at t = (moment - A) / (B - A) made
+// by the model from the real arrival times (so hitches like A A A B and a PS5 below 30 get time-correct steps, not a fixed 1/2).
+//
+// Delay D = (33.3 - P) + L, P = slot period, L = time to make the first in-between frame (p90 + 1 ms, 4..15 ms). The hold
+// (33.3 - P) is what interpolation needs: B can only be shown after the in-betweens before it. Hold per output rate:
+//   60 fps: 16.7 ms + L    90 fps: 22.2 ms + L    120 fps: 25.0 ms + L    (pass-through and FG off: 0)
+// The grid is phase-locked to the real frames (at most 0.25 ms correction per slot, so present spacing stays even).
+// When in-between frames come late, the rate drops one step (120 -> 90 -> 60) for 10 s; that never changes the saved setting.
+// Auto: the rate starts at 60 and climbs to 90 and 120 while the measured cost fits; each fallback doubles the wait before the
+// next climb (10, 20, 40 ... 160 s; back to 10 after a minute without one), so a borderline GPU does not flap. Content that
+// changes every tick for half a second is shown directly; anything slower or uneven (30 fps, 40-58 fps, hitches) goes on the
+// even grid with time-correct in-between frames, which is the smoothest a VRR screen can show it.
+interface IFgHost
+{
+    void Upload();                     // current sample -> newest real frame (ring slot CurReal) + its half copy for the model
+    bool IsCut();                      // after Upload: the newest pair is a scene cut (hold instead of blend)
+    void Generate(float t, int slot);  // model at t for (previous, newest) + warp into in-between slot `slot`
+    void Direct();                     // pass-through: draw and present the current sample now
+    void Truth();                      // test mode: current sample is the reference for the next in-between frame
+    void Score(int slot, int real);    // test mode: queue PSNR of in-between slot and of real ring slot vs the reference
+    (double gen, double rep)? ReadScore(bool wait);
+    int CurReal { get; }
+    void Log(string line);             // test mode summary every 10 s
+}
+
+sealed class FgScheduler
+{
+    const double Source = 1000.0 / 30;
+    const int Ring = Renderer.Ring;
+    readonly IFgHost host;
+    readonly FgPresenter pres;
+    readonly record struct Real(long Id, double T, int Ring, bool Cut);
+    readonly List<Real> frames = new();
+    readonly List<double> need = new(), genCost = new(), upCost = new();
+    long nextId;
+    double nextSlot = double.NaN, lastSample = double.NaN, tick = 1000.0 / 60, phaseErr;
+    int midNext, active, parity, newRun, lateWin;
+    readonly Queue<bool> recent = new();
+    readonly Queue<bool> window = new(); // last 2 s of samples: changed or not (content rate for Auto)
+    int windowNew;
+    bool passThrough;
+    double cooldownUntil, retuneAt, truthT = double.NaN, logAt = double.NaN, backoff = 10000, lastFallback = double.NegativeInfinity;
+    double lastClimb = double.NegativeInfinity, arrJit = 0.3; // arrJit: mean distance of arrival intervals from the tick
+    int quickFalls;
+    double pairNeed = double.NaN, genAvg = 8; // pairNeed: the lag the tightest in-between frame of this pair needed
+
+    // settings (written by the owner)
+    public int Rate = 60;            // the user's choice: 60, 90 or 120
+    public bool TestMode;            // 60 fps source treated as 30, dropped frames scored
+    public bool Auto;                // rate (up to Rate) and pass-through decided from the content and the measured cost
+    public double LogEveryMs = 10000;
+    public string AutoNote { get; private set; } = "starting";
+    public double ContentFps => window.Count < 30 ? 0 : windowNew * 1000.0 / (window.Count * tick);
+    public double Lag { get; private set; } = 12;
+    double lagTarget = 12; // Lag glides here at 0.1 ms per slot, so D never jumps (a jump would bend the motion and the timesteps)
+    public static bool Debug = Environment.GetEnvironmentVariable("FGDEBUG") == "1";
+    public int ActiveRate => active == 0 ? Rate : active;
+    public double Period => 1000.0 / ActiveRate;
+    public double Delay => Source - Period + Lag;
+    public bool PassThrough => passThrough;
+
+    // stats since the last TakeStats
+    public int Generated, Late, Holds, Cuts, Skipped, Fallbacks;
+    public string FallbackNote = "";
+    // test mode score: last 10 s and the whole run
+    double sGen, sRep, sMin = double.MaxValue, aGen, aRep; int sN, aN, sLate;
+
+    public FgScheduler(IFgHost host, FgPresenter pres) { this.host = host; this.pres = pres; }
+
+    public void Reset()
+    {
+        frames.Clear(); nextSlot = double.NaN; phaseErr = 0; newRun = 0; recent.Clear(); passThrough = false; truthT = double.NaN;
+        window.Clear(); windowNew = 0;
+        active = Auto ? 60 : 0; // Auto climbs from 60 once the cost is known
+        if (Auto) cooldownUntil = Pacer.Now + 2000;
+        pres.Flush();
+    }
+
+    // One captured sample. arrival = capture time in Pacer ms (driver timestamp mapped to QPC), changed = differs from the last one
+    public void OnSample(double arrival, bool changed)
+    {
+        if (!double.IsNaN(lastSample))
+        {
+            double dt = arrival - lastSample;
+            if (dt > 10 && dt < 25) { tick = tick * 0.95 + dt * 0.05; arrJit = arrJit * 0.95 + Math.Abs(dt - tick) * 0.05; }
+        }
+        lastSample = arrival;
+        if (active != 0 && active >= Rate) active = 0; // the user lowered the rate to (or below) the fallback
+        window.Enqueue(changed); if (changed) windowNew++;
+        if (window.Count > 120 && window.Dequeue()) windowNew--;
+        if (TestMode) TakeScore();
+        bool isNew = changed;
+        if (TestMode && changed)
+        {
+            parity ^= 1;
+            if (parity == 0) { host.Truth(); truthT = arrival; isNew = false; } // every other frame is the one to guess
+        }
+        else if (!TestMode)
+        {
+            // manual: 4 new in a row = pass-through, 2 repeats in the last 4 = back. Auto: half a second of new frames in a row
+            // (a 50 fps game with a repeat every few ticks stays on the even grid), 3 repeats in the last 8 = back
+            int keep = Auto ? 8 : 4;
+            recent.Enqueue(changed); while (recent.Count > keep) recent.Dequeue();
+            newRun = changed ? newRun + 1 : 0;
+            if (passThrough)
+            {
+                if (recent.Count(c => !c) >= (Auto ? 3 : 2)) { passThrough = false; frames.Clear(); nextSlot = double.NaN; }
+                else { if (changed) host.Direct(); if (Auto) AutoNote = "direct, 60 fps content"; return; }
+            }
+            else if (newRun >= (Auto ? 30 : 4))
+            {
+                // content changes every tick (60 fps game, menus): nothing to generate, show it straight away
+                passThrough = true; frames.Clear(); nextSlot = double.NaN; pres.Flush();
+                host.Direct(); return;
+            }
+        }
+        if (isNew)
+        {
+            pres.WaitFree((host.CurReal + 1) % Ring); // the slot the upload overwrites must not be waiting to be shown
+            host.Upload();
+            bool cut = frames.Count > 0 && host.IsCut();
+            if (cut) Cuts++;
+            frames.Add(new Real(nextId++, arrival, host.CurReal, cut));
+            if (frames.Count > Ring) frames.RemoveAt(0);
+            upCost.Add(Pacer.Now - arrival);
+            if (!double.IsNaN(pairNeed)) need.Add(pairNeed); // one sample per pair: its tightest frame decides the lag
+            pairNeed = double.NaN;
+            Lock(arrival + Delay);
+        }
+        Plan();
+        Adapt();
+    }
+
+    // Phase-lock: the slot nearest to a real frame's display time should be exactly on it
+    void Lock(double target)
+    {
+        double p = Period;
+        if (double.IsNaN(nextSlot))
+        {
+            nextSlot = Math.Max(target, pres.LastAt + p); // first frame of a run: start the grid on it
+            phaseErr = 0; pres.Gap();
+            return;
+        }
+        double e = target - nextSlot;
+        e -= Math.Round(e / p) * p; // -P/2 .. P/2
+        phaseErr = e;
+    }
+
+    // Decide every slot that can be decided now, in time order
+    void Plan()
+    {
+        if (frames.Count == 0 || double.IsNaN(nextSlot)) return;
+        while (true)
+        {
+            double p = Period, s = nextSlot, at = s - Delay, snap = p * 0.15; // a real frame within this of the slot is shown as it is
+            int k = frames.Count - 1;
+            while (k >= 0 && frames[k].T > at + snap) k--;
+            if (k < 0) { Skipped++; Advance(); continue; } // older than anything still held
+            var a = frames[k];
+            if (Math.Abs(at - a.T) <= snap) { pres.Enqueue(s, a.Ring, p / 2); Advance(); continue; } // a real frame
+            if (k == frames.Count - 1)
+            {
+                // past the newest real frame: wait for the next one if it can still arrive in time, else hold
+                if (lastSample + tick - Margin + Lag <= s) return;
+                Holds++; pres.Gap(); Advance(); continue;
+            }
+            var b = frames[k + 1];
+            if (b.Cut || k + 1 != frames.Count - 1) { if (b.Cut) Holds++; else Skipped++; pres.Gap(); Advance(); continue; }
+            float t = (float)((at - a.T) / (b.T - a.T));
+            int slot = midNext; midNext = (midNext + 1) % Ring;
+            pres.WaitFree(Ring + slot);
+            double g0 = Pacer.Now;
+            if (g0 + genAvg > s + p / 2)
+            {
+                // cannot be ready in time any more: do not spend the GPU on it (that would push every later frame back too)
+                Late++; lateWin++; Skipped++; pres.Gap(); Advance();
+                continue;
+            }
+            host.Generate(t, slot);
+            double ready = Pacer.Now;
+            if (Debug && ready > s + Margin) Console.WriteLine($"    late {ready - s:F2} ms: slot {s:F1} arrival {b.T:F1} last {lastSample:F1} t {t:F3} lag {Lag:F1} D {Delay:F1} gen {ready - g0:F1}");
+            genCost.Add(ready - g0);
+            genAvg = genAvg * 0.8 + (ready - g0) * 0.2;
+            pairNeed = double.IsNaN(pairNeed) ? ready - s + Lag : Math.Max(pairNeed, ready - s + Lag);
+            Generated++;
+            if (ready > s + Margin) { Late++; lateWin++; }
+            if (TestMode && !double.IsNaN(truthT) && Math.Abs(at - truthT) < 3) { host.Score(slot, a.Ring); truthT = double.NaN; }
+            if (ready <= s + p / 2) pres.Enqueue(s, Ring + slot, p / 2); else { Skipped++; pres.Gap(); }
+            Advance();
+        }
+    }
+
+    // Timing tolerance: a few times the arrival jitter of the capture clock, 0.3..1.5 ms
+    double Margin => Math.Clamp(arrJit * 3, 0.3, 1.5);
+
+    void Advance()
+    {
+        double corr = Math.Clamp(phaseErr * 0.25, -0.25, 0.25);
+        phaseErr -= corr;
+        nextSlot += Period + corr;
+        Lag += Math.Clamp(lagTarget - Lag, -0.1, 0.1);
+    }
+
+    // Once a second: lag from recent costs; rate fallback when in-between frames come late, step back up when they fit again
+    void Adapt()
+    {
+        double now = Pacer.Now;
+        if (now < retuneAt) return;
+        bool first = retuneAt == 0;
+        retuneAt = now + 1000;
+        if (first) return;
+        if (need.Count >= 5) { need.Sort(); lagTarget = Math.Clamp(need[(int)(need.Count * 0.9)] + 1, 4, 15); }
+        double c = P90(genCost), u = P90(upCost);
+        int rate = ActiveRate;
+        if (now - lastFallback > 60000) quickFalls = 0; // a quiet minute: forget earlier fallbacks
+        // late frames first raise the lag (up to its cap); only late frames at the cap, or a rate that cannot fit, drop the rate
+        if (rate > 60 && ((lateWin >= 2 && lagTarget >= 14.9) || (genCost.Count >= 5 && !Fits(rate, u, c))))
+        {
+            active = rate == 120 ? 90 : 60;
+            // hysteresis: falling back soon after a climb is flapping, and each time it waits twice as long before the next
+            // climb (10 s, 20, 40 ... 160); a cascade (120 -> 90 -> 60 in one spike) counts once
+            if (now - lastClimb < 10000 && now - lastFallback > 3000) quickFalls++;
+            backoff = 10000 * Math.Pow(2, Math.Clamp(quickFalls - 1, 0, 4));
+            cooldownUntil = now + backoff; lastFallback = now; Fallbacks++;
+            FallbackNote = $"{rate} -> {active} (late {lateWin}, lag cap {(lagTarget >= 14.9 ? "hit" : "free")}, upload p90 {u:F1} ms, frame p90 {c:F1} ms)";
+            Rebase();
+        }
+        else if (rate < Rate && now > cooldownUntil && genCost.Count >= 5)
+        {
+            int up = rate == 60 ? 90 : 120;
+            if (Fits(up, u, c, Auto ? 1.5 : 0)) { active = up == Rate ? 0 : up; FallbackNote = ""; lastClimb = now; Rebase(); }
+            cooldownUntil = now + (Auto ? 3000 : 10000);
+        }
+        if (Auto && !passThrough)
+        {
+            double fps = ContentFps;
+            string what = fps > 27 && fps < 33 ? "steady 30 fps game" : fps >= 33 ? $"uneven {fps:F0} fps, evened out" : fps > 0 ? $"{fps:F0} fps game" : "measuring";
+            string why = ActiveRate == Rate ? "" : now < lastFallback + backoff ? ", GPU late at " + (ActiveRate == 60 ? 90 : 120) : ", testing headroom";
+            AutoNote = $"{ActiveRate} fps, {what}{why}";
+        }
+        need.Clear(); genCost.Clear(); upCost.Clear(); lateWin = 0;
+    }
+
+    // Can rate r keep up: first in-between ready within the lag cap, and one source interval of work fits in 33.3 ms
+    // Only what depends on the rate: the later in-between frames of a pair must not need more lag than the first one (the
+    // first one needs u + c at any rate, so a slow first frame is no reason to drop), and one source interval of work must
+    // fit in 33.3 ms. margin: extra headroom asked before stepping up (Auto), so a rate is only tried with room to spare.
+    static bool Fits(int r, double u, double c, double margin = 0)
+    {
+        double p = 1000.0 / r; int mids = r / 30 - 1;
+        double extra = Math.Max(0, (mids - 1) * (c - p));
+        double room = Math.Max(0, 14 - (u + c));
+        return extra + margin <= room && u + mids * c <= Source - 2 - margin * mids;
+    }
+
+    // New slot period: keep the next slot where it is (the content timeline stays continuous because D changes by exactly the
+    // period difference), then phase-lock to the newest real frame on the new grid
+    void Rebase() { if (frames.Count > 0) Lock(frames[^1].T + Delay); }
+
+    static double P90(List<double> l) { if (l.Count == 0) return 0; var a = l.ToArray(); Array.Sort(a); return a[(int)(a.Length * 0.9)]; }
+
+    void TakeScore()
+    {
+        if (host.ReadScore(false) is { } r) AddScore(r.gen, r.rep);
+        double now = Pacer.Now;
+        if (double.IsNaN(logAt)) logAt = now + LogEveryMs;
+        if (now >= logAt)
+        {
+            logAt = now + LogEveryMs;
+            if (sN > 0) host.Log($"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  rate {ActiveRate}/{Rate}  frames {sN}  RIFE {sGen / sN:F2} dB (min {sMin:F2})  repeat {sRep / sN:F2} dB  late {sLate}  run avg RIFE {aGen / aN:F2} dB over {aN}");
+            sGen = sRep = 0; sN = 0; sLate = 0; sMin = double.MaxValue;
+        }
+    }
+
+    public void AddScore(double gen, double rep)
+    {
+        sGen += gen; sRep += rep; sN++; sMin = Math.Min(sMin, gen);
+        aGen += gen; aRep += rep; aN++;
+    }
+
+    public string ScoreText => aN == 0 ? "score: waiting (needs a 60 fps source; 90 has no 1/2 step)" : $"score RIFE {aGen / aN:F2} dB vs repeat {aRep / aN:F2} dB ({aN} frames)";
+    public (double gen, double rep, int n) ScoreTotals => (aN == 0 ? 0 : aGen / aN, aN == 0 ? 0 : aRep / aN, aN);
+
+    // Per-second counters for the stats line; late also feeds the 10 s test log
+    public (int gen, int late, int holds, int cuts, int skipped) TakeStats()
+    {
+        var r = (Generated, Late, Holds, Cuts, Skipped);
+        sLate += Late;
+        Generated = Late = Holds = Cuts = Skipped = 0;
+        return r;
+    }
+}

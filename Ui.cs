@@ -27,13 +27,31 @@ sealed class Settings
     public string AudioOut { get; set; } = ""; // "" = Windows default output
     public bool SkipDupes { get; set; } = true;
     public bool FrameGen { get; set; } // RIFE in-between frames for 30 fps games (G)
+    public bool Auto { get; set; } = true; // A: frame generation, pass-through and output rate picked live (on for new installs only)
+    public int OutputRate { get; set; } = 60; // frame generation output: 60, 90 or 120 fps from a 30 fps game (O); a runtime fallback never changes it
+    public bool FgTest { get; set; } // frame generation test mode (P): a 60 fps source shown as 30 + generated frames, scored against the real ones
+    public static int ValidRate(int r) => r >= 120 ? 120 : r >= 90 ? 90 : 60;
     public bool SteadyHud { get; set; } // keep pixels that did not change between real frames (H); off: RIFE alone scored better in tests
     public bool Exclusive { get; set; } // exclusive fullscreen, needed for AMD AFMF on RX 6000
     public bool Stats { get; set; }
     public bool TopMost { get; set; }
 
     static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "settings.json");
-    public static Settings Load() { try { return JsonSerializer.Deserialize<Settings>(File.ReadAllText(File_)) ?? new(); } catch { return new(); } }
+    // Keys missing from an older settings.json keep their defaults (property initializers); bad values are corrected, not reset
+    public static Settings Load()
+    {
+        Settings s;
+        try
+        {
+            string json = File.ReadAllText(File_);
+            s = JsonSerializer.Deserialize<Settings>(json) ?? new();
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty(nameof(Auto), out _)) s.Auto = false; // existing install: keep what the user had set up
+        }
+        catch { s = new(); }
+        s.OutputRate = ValidRate(s.OutputRate);
+        return s;
+    }
     public void Save() { try { Directory.CreateDirectory(Path.GetDirectoryName(File_)!); File.WriteAllText(File_, JsonSerializer.Serialize(this)); } catch { } }
 }
 
@@ -83,7 +101,8 @@ sealed class SettingsForm : Form
     readonly Func<string[]> devices;
     readonly Func<Fmt[]> formats;
     readonly Action<bool, bool> apply; // (restart capture, relayout window)
-    readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbSharp = Combo(), cbAIn = Combo(), cbAOut = Combo();
+    readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbSharp = Combo(), cbAIn = Combo(), cbAOut = Combo(), cbRate = Combo();
+    CheckBox? ckFg, ckTest, ckAuto;
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 1000 };
     string seen = "";
     bool loading;
@@ -112,12 +131,16 @@ sealed class SettingsForm : Form
         Row(t, "FSR sharpening", cbSharp);
         Row(t, "Audio input", cbAIn);
         Row(t, "Audio output", cbAOut);
+        Row(t, "Frame generation output", cbRate);
         Check(t, "Play capture audio (off by default)", cfg.Audio, v => cfg.Audio = v, false, false);
         Check(t, "Keep audio in sync with the picture (delays the sound by the video delay)", cfg.AudioSync, v => cfg.AudioSync = v, false, false);
         var offset = new NumericUpDown { Minimum = -100, Maximum = 100, Increment = 5, Value = Math.Clamp(cfg.AudioOffsetMs, -100, 100), BackColor = Field, ForeColor = Color.White, Width = 90, Margin = new Padding(0, 6, 0, 6) };
         offset.ValueChanged += (_, _) => { cfg.AudioOffsetMs = (int)offset.Value; apply(false, false); };
         Row(t, "Audio sync offset (ms, + = later)", offset);
         Check(t, "Skip repeated frames (window follows the game framerate, for Lossless Scaling)", cfg.SkipDupes, v => cfg.SkipDupes = v, false, false);
+        ckAuto = Check(t, "Auto (A): frame generation and output rate picked from what is on screen", cfg.Auto, v => cfg.Auto = v, false, false);
+        ckFg = Check(t, "Frame generation for 30 fps games (RIFE, G)", cfg.FrameGen, v => { cfg.FrameGen = v; cfg.Auto = false; }, false, false);
+        ckTest = Check(t, "Frame generation test mode (P): a 60 fps source shown as 30 + generated frames, with a score", cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }, false, false);
         Check(t, "Exclusive fullscreen (for AMD Fluid Motion Frames, off by default)", cfg.Exclusive, v => cfg.Exclusive = v, false, false);
         Check(t, "VSync (off = lowest latency, may tear)", cfg.Vsync, v => cfg.Vsync = v, false, false);
         Check(t, "Show stats overlay", cfg.Stats, v => cfg.Stats = v, false, false);
@@ -141,13 +164,16 @@ sealed class SettingsForm : Form
         cbMode.SelectedIndexChanged += (_, _) => { cfg.Fullscreen = cbMode.SelectedIndex == 0; apply(false, true); };
         cbScale.SelectedIndexChanged += (_, _) => { cfg.Scaler = order[cbScale.SelectedIndex]; apply(false, false); };
         cbSharp.SelectedIndexChanged += (_, _) => { cfg.FsrSharpness = Settings.SharpnessSteps[cbSharp.SelectedIndex]; apply(false, false); };
+        cbRate.Items.AddRange(["60 fps (1 generated frame per real one, least delay)", "90 fps (2 generated frames)", "120 fps (3 generated frames, most GPU)"]);
+        cbRate.SelectedIndexChanged += (_, _) => { if (!loading && cbRate.SelectedIndex >= 0) { cfg.OutputRate = Rates[cbRate.SelectedIndex]; cfg.Auto = false; apply(false, false); } };
+        Sync();
         var ai = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Capture); var ao = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Render);
         cbAIn.Items.AddRange(ai); cbAIn.SelectedIndex = Math.Max(0, Array.FindIndex(ai, n => n.Contains(cfg.AudioIn, StringComparison.OrdinalIgnoreCase)));
         cbAOut.Items.Add("Windows default"); cbAOut.Items.AddRange(ao); cbAOut.SelectedIndex = cfg.AudioOut == "" ? 0 : Math.Max(0, Array.FindIndex(ao, n => n.Contains(cfg.AudioOut, StringComparison.OrdinalIgnoreCase)) + 1);
         cbAIn.SelectedIndexChanged += (_, _) => { if (cbAIn.SelectedItem is string n) { cfg.AudioIn = n; apply(false, false); } };
         cbAOut.SelectedIndexChanged += (_, _) => { cfg.AudioOut = cbAOut.SelectedIndex <= 0 ? "" : (string)cbAOut.SelectedItem!; apply(false, false); };
         Fill();
-        refresh.Tick += (_, _) => Fill();
+        refresh.Tick += (_, _) => { Fill(); Sync(); };
         refresh.Start();
     }
 
@@ -158,12 +184,25 @@ sealed class SettingsForm : Form
         t.Controls.Add(c, 1, r);
     }
 
-    void Check(TableLayoutPanel t, string text, bool on, Action<bool> set, bool restart, bool layout)
+    CheckBox Check(TableLayoutPanel t, string text, bool on, Action<bool> set, bool restart, bool layout)
     {
         var c = new CheckBox { Text = text, Checked = on, AutoSize = true, Margin = new Padding(0, 6, 0, 6) };
-        c.CheckedChanged += (_, _) => { set(c.Checked); apply(restart, layout); };
+        c.CheckedChanged += (_, _) => { if (loading) return; set(c.Checked); apply(restart, layout); };
         int r = t.RowCount++;
         t.Controls.Add(c, 1, r);
+        return c;
+    }
+
+    static readonly int[] Rates = [60, 90, 120];
+    // Settings changed by key or menu while this window is open
+    void Sync()
+    {
+        loading = true;
+        if (!cbRate.DroppedDown) cbRate.SelectedIndex = Array.IndexOf(Rates, Settings.ValidRate(cfg.OutputRate));
+        if (ckFg != null) ckFg.Checked = cfg.FrameGen;
+        if (ckTest != null) ckTest.Checked = cfg.FgTest;
+        if (ckAuto != null) ckAuto.Checked = cfg.Auto;
+        loading = false;
     }
 
     // Devices and formats arrive from the capture thread, so repopulate when they change (never under an open dropdown)
