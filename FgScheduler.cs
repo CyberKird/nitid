@@ -68,7 +68,8 @@ sealed class FgScheduler
     public bool PassThrough => passThrough;
 
     // stats since the last TakeStats
-    public int Generated, Late, Holds, Cuts, Skipped, Fallbacks;
+    public int Generated, Late, Holds, Cuts, Skipped, Fallbacks, EarlyReal;
+    long shownId = -1; // the newest real frame already on screen
     public string FallbackNote = "";
     // test mode score: last 10 s and the whole run
     double sGen, sRep, sMin = double.MaxValue, aGen, aRep; int sN, aN, sLate;
@@ -179,7 +180,16 @@ sealed class FgScheduler
             while (k >= 0 && frames[k].T > at + snap) k--;
             if (k < 0) { Skipped++; Advance(); continue; } // older than anything still held
             var a = frames[k];
-            if (Math.Abs(at - a.T) <= snap) { pres.Enqueue(s, a.Ring, p / 2); Advance(); continue; } // a real frame
+            if (Math.Abs(at - a.T) <= snap) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; Advance(); continue; } // a real frame
+            if (k == frames.Count - 1 && Locked && a.T + Source + genAvg > s + Margin)
+            {
+                // Display lock: the grid does not follow the real frames, so a slot can fall just after the newest one, before the
+                // next can arrive and be made. Show the newest real frame there (its motion is at most one slot early) instead
+                // of repeating the previous picture; a repeat is the judder seen live (23 holds per second at 72 fps).
+                if (a.Id != shownId) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; EarlyReal++; }
+                else { Holds++; pres.Gap(); }
+                Advance(); continue;
+            }
             if (k == frames.Count - 1)
             {
                 // past the newest real frame: wait for the next one if it can still arrive in time, else hold

@@ -456,7 +456,7 @@ sealed class PreviewForm : Form
                         string disp = ps.disp is { } d ? $"display p50 {d.p50:F2} p99 {d.p99:F2}" : "display n/a";
                         fgLine = sch.PassThrough ? $"\nframe gen {fgNote}: content changes every frame, shown directly"
                             : $"\nframe gen {fgNote}: output {sch.OutFps:F0} fps{(sch.DisplayLock && DisplayClock.Ok ? $" on {1000 / DisplayClock.Refresh:F0} Hz refreshes" : "")}{(sch.ActiveRate != sch.Rate ? $" (fallback from {sch.Rate}: {sch.FallbackNote})" : "")}   delay {sch.Delay:F1} ms (lag {sch.Lag:F1})"
-                            + $"\n  generated {g}/s   late {lt}   held {holds}   cuts {cuts}   skipped {skipped}   steady HUD {(cfg.SteadyHud ? "on" : "off")}"
+                            + $"\n  generated {g}/s   late {lt}   held {holds}   early real {Interlocked.Exchange(ref sch.EarlyReal, 0)}   cuts {cuts}   skipped {skipped}   steady HUD {(cfg.SteadyHud ? "on" : "off")}"
                             + $"\n  pacing jitter p50 {ps.jit.p50:F2} p99 {ps.jit.p99:F2} ms ({disp})   over 1 ms {ps.overdue}   dropped {ps.dropped}   clock {clock.Source}";
                         if (sch.TestMode) fgLine += "\n  test mode: " + sch.ScoreText;
                         if (sch.Auto) fgLine = "\nAuto: " + sch.AutoNote + fgLine;
