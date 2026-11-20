@@ -7,7 +7,8 @@ sealed class Settings
     public string Monitor { get; set; } = ""; // Screen.DeviceName, "" = auto (secondary monitor)
     public bool Fullscreen { get; set; } = true;
     public bool Vsync { get; set; }
-    public int Scaler { get; set; } = 3; // 0 = bicubic, 1 = pixel-exact, 2 = bilinear, 3 = AMD FSR 1 (default)
+    public int Scaler { get; set; } = 3; // 0 = bicubic, 1 = pixel-exact, 2 = bilinear, 3 = AMD FSR 1 (default), 4 = AI 2x (learned, RendererCnn.cs)
+    public bool CnnSharpen { get; set; } // RCAS after the AI 2x scaler, strength = FsrSharpness
     public float FsrSharpness { get; set; } = DefaultSharpness; // RCAS stops: 0 = AMD's maximum, each stop halves it
 
     // FSR sharpening presets, softest first. Mild by default (the user dislikes over-sharpened pictures).
@@ -59,6 +60,7 @@ sealed class Settings
         }
         catch { s = new(); }
         s.OutputRate = ValidRate(s.OutputRate);
+        if (s.Scaler is < 0 or > 4) s.Scaler = 3;
         return s;
     }
     public void Save() { try { Directory.CreateDirectory(Path.GetDirectoryName(File_)!); File.WriteAllText(File_, JsonSerializer.Serialize(this)); } catch { } }
@@ -111,7 +113,7 @@ sealed class SettingsForm : Form
     readonly Func<Fmt[]> formats;
     readonly Action<bool, bool> apply; // (restart capture, relayout window)
     readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbSharp = Combo(), cbAIn = Combo(), cbAOut = Combo(), cbRate = Combo(), cbPace = Combo();
-    CheckBox? ckFg, ckTest, ckAuto;
+    CheckBox? ckFg, ckTest, ckAuto, ckCnnSharp;
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 1000 };
     string seen = "";
     bool loading;
@@ -137,7 +139,8 @@ sealed class SettingsForm : Form
         Row(t, "Monitor", cbMonitor);
         Row(t, "Window mode", cbMode);
         Row(t, "Scaling", cbScale);
-        Row(t, "FSR sharpening", cbSharp);
+        Row(t, "Sharpening (FSR 1, AI 2x)", cbSharp);
+        ckCnnSharp = Check(t, "Sharpen after AI 2x (strength above; off = only the detail the network adds)", cfg.CnnSharpen, v => cfg.CnnSharpen = v, false, false);
         Row(t, "Audio input", cbAIn);
         Row(t, "Audio output", cbAOut);
         Row(t, "Frame generation output", cbRate);
@@ -161,9 +164,9 @@ sealed class SettingsForm : Form
         Controls.Add(t);
 
         cbMode.Items.AddRange(["Fullscreen (borderless)", "1080p window (for Lossless Scaling)"]);
-        // listed in the order of PreviewForm's S key: FSR 1, bicubic, pixel-exact, bilinear
+        // listed in the order of PreviewForm's S key: FSR 1, AI 2x, bicubic, pixel-exact, bilinear
         int[] order = ScaleOrder;
-        cbScale.Items.AddRange(["AMD FSR 1 (edge-aware upscale + light sharpening, best for 1080p to 4K)", "Bicubic (sharp and smooth)", "Pixel-exact (blocky, only for integer scale)", "Bilinear (soft)"]);
+        cbScale.Items.AddRange(["AMD FSR 1 (edge-aware upscale + light sharpening)", "AI 2x (small learned upscaler; exactly 1080p to 4K, other sizes use FSR 1)", "Bicubic (sharp and smooth)", "Pixel-exact (blocky, only for integer scale)", "Bilinear (soft)"]);
         cbSharp.Items.AddRange(Settings.SharpnessNames.Select(n => (object)(char.ToUpper(n[0]) + n[1..] + (n == "mild" ? " (default)" : ""))).ToArray());
         cbMode.SelectedIndex = cfg.Fullscreen ? 0 : 1;
         cbScale.SelectedIndex = Math.Max(0, Array.IndexOf(order, cfg.Scaler));
@@ -206,7 +209,7 @@ sealed class SettingsForm : Form
     }
 
     static readonly int[] Rates = [60, 90, 120];
-    static readonly int[] ScaleOrder = [3, 0, 1, 2]; // dropdown order: FSR 1, bicubic, pixel-exact, bilinear
+    static readonly int[] ScaleOrder = [3, 4, 0, 1, 2]; // dropdown order: FSR 1, AI 2x, bicubic, pixel-exact, bilinear
     // Settings changed by key or menu while this window is open
     void Sync()
     {
@@ -216,6 +219,7 @@ sealed class SettingsForm : Form
         if (ckTest != null) ckTest.Checked = cfg.FgTest;
         if (ckAuto != null) ckAuto.Checked = cfg.Auto;
         if (!cbPace.DroppedDown) cbPace.SelectedIndex = Math.Clamp(cfg.PaceMode, 0, 2);
+        if (ckCnnSharp != null) ckCnnSharp.Checked = cfg.CnnSharpen;
         if (!cbScale.DroppedDown) cbScale.SelectedIndex = Math.Max(0, Array.IndexOf(ScaleOrder, cfg.Scaler));
         loading = false;
     }
