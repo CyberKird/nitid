@@ -204,6 +204,10 @@ sealed class FgScheduler
             {
                 // past the newest real frame: wait for the next one if it can still arrive in time, else hold
                 if (lastSample + tick - Margin + Lag <= s) return;
+                // The grid drifts a little against the real frames, so a slot can land just after the newest one (within
+                // a third of a slot): show that real frame there if it is not on screen yet, instead of holding the previous picture
+                // (live: ~6 holds a second at 120 fps with a steady 30 fps game). Further after it is a real hitch: hold.
+                if (at - a.T < p * 0.3 && a.Id != shownId) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; EarlyReal++; Advance(); continue; }
                 Holds++; pres.Gap(); Advance(); continue;
             }
             var b = frames[k + 1];
@@ -216,6 +220,9 @@ sealed class FgScheduler
             {
                 // cannot be ready in time any more: do not spend the GPU on it (that would push every later frame back too)
                 Late++; lateWin++; Skipped++; pres.Gap(); Advance();
+                // the estimate only learns from frames that are made: decay it here, or one slow frame (seen live after a
+                // restart) stops generation for good ("gen 0, skipped 95" every second)
+                genAvg = Math.Max(2, genAvg * 0.85);
                 continue;
             }
             host.Generate(t, slot);
