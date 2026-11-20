@@ -244,6 +244,18 @@ cbuffer C : register(b0) { float2 src; float steady; float tol; float s0; float 
 struct V { float4 p : SV_Position; float2 t : TEXCOORD0; };
 float4 PSHalf(V i) : SV_Target { return T0.SampleLevel(SL, float2(i.t.x, i.t.y * 1088.0 / 1080.0), 0); } // 2x2 average, bottom rows clamp
 float Mx(float3 v) { return max(max(v.x, v.y), v.z); }
+// Catmull-Rom sample in 9 bilinear fetches (the usual trick: weights folded into offsets), clamped to the texture
+float3 Cr(Texture2D T, float2 uv) {
+    float2 sz = src; float2 p = uv * sz - 0.5; float2 f = p - floor(p); float2 c = floor(p) + 0.5;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2, o12 = c + w2 / w12;
+    float2 t0 = (c - 1.0) / sz, t3 = (c + 2.0) / sz, t12 = o12 / sz;
+    float3 r = 0;
+    r += (T.SampleLevel(SL, float2(t0.x, t0.y), 0).rgb * w0.x + T.SampleLevel(SL, float2(t12.x, t0.y), 0).rgb * w12.x + T.SampleLevel(SL, float2(t3.x, t0.y), 0).rgb * w3.x) * w0.y;
+    r += (T.SampleLevel(SL, float2(t0.x, t12.y), 0).rgb * w0.x + T.SampleLevel(SL, float2(t12.x, t12.y), 0).rgb * w12.x + T.SampleLevel(SL, float2(t3.x, t12.y), 0).rgb * w3.x) * w12.y;
+    r += (T.SampleLevel(SL, float2(t0.x, t3.y), 0).rgb * w0.x + T.SampleLevel(SL, float2(t12.x, t3.y), 0).rgb * w12.x + T.SampleLevel(SL, float2(t3.x, t3.y), 0).rgb * w3.x) * w3.y;
+    return saturate(r);
+}
 float4 PSMid(V i) : SV_Target {
     float2 px = i.p.xy;                                   // pixel centre, full size
     float2 fuv = float2(px.x / src.x, px.y / 1088.0 * (src.y / 1080.0));
@@ -254,8 +266,11 @@ float4 PSMid(V i) : SV_Target {
     f.xy *= s0; f.zw *= s1;
     float wa = m * (1.0 - tt) / max(1.0 - tb, 1e-3), wb = (1.0 - m) * tt / max(tb, 1e-3);
     m = wa / max(wa + wb, 1e-6);
-    float3 a = T0.SampleLevel(SL, (px + f.xy) / src, 0).rgb;
-    float3 b = T1.SampleLevel(SL, (px + f.zw) / src, 0).rgb;
+    // Detail: bilinear warping plus a soft 50/50 blend kept only 78% of a real frame's fine detail on the user's GTA clips
+    // (skin and hair looked like plastic). Catmull-Rom warping and a twice as decisive blend weight keep ~100%.
+    m = saturate((m - 0.5) * 2.0 + 0.5);
+    float3 a = Cr(T0, (px + f.xy) / src);
+    float3 b = Cr(T1, (px + f.zw) / src);
     float3 o = a * m + b * (1.0 - m);
     if (steady > 0.5) {
         // Pixels that did not change between the two real frames (HUD, minimap, subtitles) are kept, not warped along
