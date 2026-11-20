@@ -65,7 +65,8 @@ sealed class FgScheduler
     // The user's rate decides (144 Hz: 60 and 90 -> 72, 120 -> 144); Auto stays at or below 90 when locked (Program), since
     // every refresh (144 fps) was measured live at ~40 presents a second with gaps up to 120 ms on this GPU.
     public bool LockMin2; // automatic locking: at least 2 refreshes per frame on a fast monitor (over ~110 Hz)
-    public double Period => Locked ? DisplayClock.Refresh * Math.Max(LockMin2 && DisplayClock.Refresh < 9 ? 2 : 1, Math.Round(1000.0 / ActiveRate / DisplayClock.Refresh)) : 1000.0 / ActiveRate;
+    // (a refresh that already equals the rate, e.g. 120 Hz set by Match refresh, keeps one refresh per frame)
+    public double Period => Locked ? DisplayClock.Refresh * Math.Max(LockMin2 && DisplayClock.Refresh < 9 && DisplayClock.Refresh < 1000.0 / ActiveRate * 0.95 ? 2 : 1, Math.Round(1000.0 / ActiveRate / DisplayClock.Refresh)) : 1000.0 / ActiveRate;
     public double OutFps => 1000.0 / Period;
     // Locked to the display, the slots do not sit on the real frames, so a slot just after one needs the next one already:
     // the hold is a whole source interval (live, the shorter one left ~12 of 72 slots a second repeated). Free grid: the

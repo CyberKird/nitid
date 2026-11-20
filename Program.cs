@@ -36,7 +36,7 @@ static class Program
                             var d = o6?.Description1;
                             Console.WriteLine($"{ad.Description1.Description} | {o.Description.DeviceName} | colour space {d?.ColorSpace} | bits {d?.BitsPerColor} | max nits {d?.MaxLuminance}");
                         }
-            return;
+            foreach (var s in Screen.AllScreens) DisplayMode.List(s.DeviceName); return;
         }
         if (args.Length >= 2 && args[0] == "--audiotest") { AudioTest.Run(args[1]); return; }
         for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--gpu") Adapters.Wanted = args[i + 1];
@@ -135,7 +135,7 @@ sealed class PreviewForm : Form
         renderer.Vsync = cfg.Vsync;
         renderer.Scaler = cfg.Scaler;
         renderer.Sharpness = cfg.FsrSharpness;
-        renderer.CnnSharpen = cfg.CnnSharpen; Looks.Push(renderer, cfg);
+        renderer.CnnSharpen = cfg.CnnSharpen; Looks.Push(renderer, cfg); DisplayMode.Match(TargetScreen.DeviceName, cfg.MatchRefresh && cfg.Fullscreen && cfg.FrameGen ? (cfg.Auto ? 120 : Settings.ValidRate(cfg.OutputRate)) : 0);
         renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen && Form.ActiveForm == this;
         RestartAudio();
         if (relayout) ApplyMode(); else { TopMost = cfg.TopMost; UpdateHud(); }

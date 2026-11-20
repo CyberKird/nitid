@@ -44,6 +44,7 @@ sealed class Settings
         Scaler = 3; SkipDupes = true; Vsync = false; SteadyHud = false; PaceMode = PaceAuto.Auto;
     }
     public int PaceMode { get; set; } // K: 0 auto (on refreshes only while Windows composes the window), 1 always on refreshes, 2 free rate
+    public bool MatchRefresh { get; set; } = true; // fullscreen frame generation: monitor on a whole multiple of the output rate (144 -> 120 Hz), restored on exit
     public bool FgLowLag { get; set; } // X: frame generation predicts past the newest real frame (no interpolation hold, some artifacts)
     public bool FgBestQuality { get; set; } // frame generation: model run for every in-between frame (exact motion, more GPU) instead of one per real pair
     public bool SteadyHud { get; set; } // keep pixels that did not change between real frames (H); off: RIFE alone scored better in tests
