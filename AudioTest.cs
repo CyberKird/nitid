@@ -8,7 +8,7 @@ static class AudioTest
     public static void Run(string dir)
     {
         const int Sr = 48000, Pk = 480;
-        var line = new DelayLine(2, Sr);
+        var line = new DelayLine(2, Sr) { CompensationMs = 0 }; // the test drives the delay line itself, no output path to compensate
         var rnd = new Random(7);
         var csv = new List<string> { "t_s,video_ms,target_ms,heard_ms,rate" };
         long srcFrames = 0;

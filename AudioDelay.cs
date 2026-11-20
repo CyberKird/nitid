@@ -16,7 +16,14 @@ sealed class DelayLine
     bool priming = true, correcting;
     readonly object gate = new();
 
-    public double CushionMs { get; init; } = 20; // covers the capture packet jitter
+    // Cushion against capture packet jitter: starts at MinCushionMs, +10 ms on every underrun (up to 80), -5 ms after each
+    // quiet minute. Live the HD60 S showed 42 underruns with a fixed 20 ms.
+    public const double MinCushionMs = 20, MaxCushionMs = 80;
+    public double CushionMs { get; private set; } = MinCushionMs;
+    // Part of the video delay the audio path already has on its own (WASAPI output buffer ~30 ms minus the ~9 ms the composed
+    // picture spends before the screen), so it is not added twice
+    public double CompensationMs { get; init; } = 21;
+    long quietSince = Environment.TickCount64;
     public volatile float DelayMs;              // wanted extra delay (the video delay)
     public int Underruns { get; private set; }
     public double Rate { get { lock (gate) return rate; } }
@@ -42,7 +49,8 @@ sealed class DelayLine
         return true;
     }
 
-    double TargetFrames => (CushionMs + DelayMs) * sr / 1000.0;
+    double TargetMs => CushionMs + Math.Max(0, DelayMs - CompensationMs);
+    double TargetFrames => TargetMs * sr / 1000.0;
 
     public void Write(ReadOnlySpan<float> samples)
     {
@@ -77,12 +85,15 @@ sealed class DelayLine
             }
             if (avail < frames * (1 + MaxAdjust) + 3)
             {
-                Underruns++; priming = true; dst.Clear(); return;
+                Underruns++; priming = true; dst.Clear();
+                CushionMs = Math.Min(MaxCushionMs, CushionMs + 10); quietSince = Environment.TickCount64;
+                return;
             }
             // smoothed buffer level (capture packets arrive in 10 ms bursts) -> wanted rate
             double ms = avail * 1000.0 / sr;
             availMs = availMs < 0 ? ms : availMs + (ms - availMs) * Math.Min(1, frames / (0.4 * sr));
-            double err = availMs - (CushionMs + DelayMs);
+            if (CushionMs > MinCushionMs && Environment.TickCount64 - quietSince > 60000) { CushionMs = Math.Max(MinCushionMs, CushionMs - 5); quietSince = Environment.TickCount64; }
+            double err = availMs - TargetMs;
             if (Math.Abs(err) > 2) correcting = true;
             double want = correcting ? 1 + Math.Clamp(err * 0.0005, -MaxAdjust, MaxAdjust) : 1;
             // finished: keep a tiny offset until the position reaches a whole sample, then lock to 1:1 there

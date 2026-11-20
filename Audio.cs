@@ -13,6 +13,7 @@ sealed class AudioBridge : IDisposable
     public double DelayMs => line.CurrentMs;
     public float TargetMs => line.DelayMs;
     public int Underruns => line.Underruns;
+    public double CushionMs => line.CushionMs;
     public float PeakDb => peak <= 0.00001f ? -99f : 20f * MathF.Log10(peak);
     public string Label => $"{inDev.FriendlyName} -> {outDev.FriendlyName}";
 
