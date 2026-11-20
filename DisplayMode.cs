@@ -30,7 +30,9 @@ static class DisplayMode
     // signal (present-to-screen time) no longer tells the two apart at a fixed 120 Hz (6-12 ms both, live), so it flipped
     // between the free and locked grid, and each switch moved the picture's timeline (felt as rubber banding); a free 120 fps
     // grid also slides against a fixed 120 Hz and doubles a frame now and then.
-    public static bool Active => changed != null;
+    public static bool Active => matched;
+    static bool matched;
+    static System.Threading.Timer? recheck;
 
     // fps 0: put the saved mode back (if we changed it). Called on every settings change; acts only when the wish changes.
     public static void Match(string device, int fps)
@@ -38,8 +40,21 @@ static class DisplayMode
         string k = device + "|" + fps;
         if (k == key) return;
         key = k;
+        // A quick restart set the mode while the previous copy still held it, then its exit put 144 Hz back (seen live): look
+        // again every 3 s and set the mode once more if the monitor is not where it should be.
+        recheck ??= new System.Threading.Timer(_ => { lock (gate) { string w = key; key = ""; Apply(w); } }, null, 3000, 3000);
+        lock (gate) Apply(k);
+    }
+    static readonly object gate = new();
+
+    static void Apply(string k)
+    {
+        key = k;
+        int bar = k.LastIndexOf('|');
+        string device = k[..bar]; int fps = int.Parse(k[(bar + 1)..]);
         try
         {
+            matched = false;
             if (changed != null && (fps <= 0 || changed != device)) { ChangeDisplaySettingsExW(changed, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero); Note = ""; changed = null; }
             if (fps <= 0) return;
             var saved = Get(device, RegistryMode);
@@ -50,10 +65,12 @@ static class DisplayMode
                     && m.dmDisplayFrequency <= saved.dmDisplayFrequency && m.dmDisplayFrequency > best) best = m.dmDisplayFrequency;
             if (best == 0) { Note = $"no {fps}-multiple refresh at {saved.dmPelsWidth}x{saved.dmPelsHeight}"; return; }
             var cur = Get(device, CurrentMode);
-            if (cur.dmDisplayFrequency == best) { Note = changed != null ? $"monitor at {best} Hz while playing" : ""; return; }
+            // already there and either ours or the user's own setting: nothing to do (a mode left by a closing copy is not ours,
+            // so it is set again below and stays after that copy's exit)
+            if (cur.dmDisplayFrequency == best && (changed == device || saved.dmDisplayFrequency == best)) { matched = true; return; }
             var dm = saved; dm.dmDisplayFrequency = best; dm.dmFields |= FieldsFreq;
             int r = ChangeDisplaySettingsExW(device, ref dm, IntPtr.Zero, CdsFullscreen, IntPtr.Zero);
-            if (r == 0) { changed = device; Note = $"monitor at {best} Hz while playing (back to {saved.dmDisplayFrequency} on exit)"; }
+            if (r == 0) { changed = device; matched = true; Note = $"monitor at {best} Hz while playing (back to {saved.dmDisplayFrequency} on exit)"; }
             else Note = $"could not set {best} Hz (code {r})";
         }
         catch (Exception e) { Note = "refresh match failed: " + e.Message; }
