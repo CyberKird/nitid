@@ -26,6 +26,11 @@ static class DisplayMode
     static string? changed;   // device we set a temporary mode on
     static string key = "";
     public static string Note { get; private set; } = "";
+    // The monitor runs at a refresh we set to match the rate: pacing Auto then always sits on the refreshes. Its direct/composed
+    // signal (present-to-screen time) no longer tells the two apart at a fixed 120 Hz (6-12 ms both, live), so it flipped
+    // between the free and locked grid, and each switch moved the picture's timeline (felt as rubber banding); a free 120 fps
+    // grid also slides against a fixed 120 Hz and doubles a frame now and then.
+    public static bool Active => changed != null;
 
     // fps 0: put the saved mode back (if we changed it). Called on every settings change; acts only when the wish changes.
     public static void Match(string device, int fps)

@@ -428,7 +428,7 @@ sealed class PreviewForm : Form
                 sch.Rate = auto ? 120 : Settings.ValidRate(cfg.OutputRate); // Auto: up to 120, the fallback finds what fits
                 sch.TestMode = cfg.FgTest;
                 sch.Auto = auto;
-                bool lockNow = pace.Lock(cfg.PaceMode, live.Presenter.Latency);
+                bool lockNow = pace.Lock(cfg.PaceMode, live.Presenter.Latency) || (cfg.PaceMode == PaceAuto.Auto && DisplayMode.Active); // see DisplayMode.Active
                 // locking never uses every refresh: 144 fps was measured too heavy (late frames, ~40 ms delay, felt as lag)
                 sch.LockMin2 = true;
                 if (lockNow != sch.DisplayLock) { sch.DisplayLock = lockNow; if (fgOn) sch.Reset(); }
