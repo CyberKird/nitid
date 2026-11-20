@@ -24,6 +24,7 @@ static class Program
         if (args.Length >= 3 && args[0] == "--fgtest") { FgTest.Run(args[1], args[2], args.Length < 4 || args[3] != "nohud"); return; }
         if (args.Length >= 3 && args[0] == "--scaletest") { ScaleTest.Run(args[1], args[2]); return; }
         if (args.Length >= 3 && args[0] == "--looktest") { LookTest.Run(args[1], args[2], args.Length >= 4 ? args[3] : ""); return; }
+        if (args.Length >= 2 && args[0] == "--settingspreview") { SettingsPreview.Run(args); return; }
         if (args.Length >= 1 && args[0] == "--displayinfo")
         {
             using var f = Vortice.DXGI.DXGI.CreateDXGIFactory1<Vortice.DXGI.IDXGIFactory1>();

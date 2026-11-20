@@ -1,0 +1,199 @@
+using System.Drawing.Drawing2D;
+
+// One setting: short title (+ its preview key), a plain-language hint under it, and the control on the right.
+// Hint = the selected option's description (dropdowns) followed by the fixed hint; the row reserves the height of its
+// longest possible hint, so changing a choice never moves the rest of the window.
+sealed class Row(string title, Control? editor, string hint = "", string key = "")
+{
+    public string Title = title, Hint = hint, Key = key;
+    public Control? Editor = editor;
+    public bool Advanced, Expander;
+    public Rectangle Bounds;
+    public bool Shown = true;
+    public string HintNow() => Compose(Editor is DarkCombo c ? c.Detail : "");
+    public string Compose(string detail) => detail == "" ? Hint : Hint == "" ? detail : detail + " " + Hint;
+    public IEnumerable<string> AllHints() => Editor is DarkCombo c && c.Details.Any() ? c.Details.Select(Compose) : [Hint];
+}
+
+sealed record Section(string Title, int Column, Row[] Rows) { public Rectangle Card; public Point Head; }
+
+// Paints the whole settings page (header, section headings, cards, row texts, key caps) in one pass; the editors are
+// its only child controls. Repaints only when invalidated.
+sealed class SettingsPage : Control
+{
+    public float S = 1;
+    public string Heading = "Settings", Sub = "";
+    public readonly List<Section> Sections = [];
+    public bool ShowAdvanced;
+    public Action? Relayout; // the expander changed the height
+    Font fTitle = null!, fSub = null!, fHead = null!, fRow = null!, fHint = null!, fKey = null!;
+    public Font EditorFont = null!, DetailFont = null!;
+
+    const TextFormatFlags Flow = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+    const TextFormatFlags One = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis;
+
+    public SettingsPage()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        BackColor = Theme.Bg;
+    }
+
+    int P(float v) => (int)Math.Round(v * S);
+    public const int Columns = 3;
+    int ColW => P(440);
+    new int Margin => P(32);
+    int Gap => P(24);
+    public int FieldW => ColW - 2 * PadX;
+    int PadX => P(18);
+    int PadY => P(14);
+    static int H(Font f) => TextRenderer.MeasureText("Ag", f, Size.Empty, TextFormatFlags.NoPadding).Height;
+    static int W(string s, Font f) => TextRenderer.MeasureText(s, f, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+
+    public void MakeFonts()
+    {
+        foreach (var f in new[] { fTitle, fSub, fHead, fRow, fHint, fKey, EditorFont, DetailFont }) f?.Dispose();
+        fTitle = Theme.Semibold(24, S); fSub = Theme.Regular(13, S); fHead = Theme.Semibold(15, S);
+        fRow = Theme.Regular(14.5f, S); fHint = Theme.Regular(12.5f, S); fKey = Theme.Semibold(11, S);
+        EditorFont = Theme.Regular(13.5f, S); DetailFont = Theme.Regular(12.5f, S);
+    }
+
+    // Switches sit to the right of their text; dropdowns and sliders get the full width under it, so long names fit
+    static bool Stacked(Row r) => r.Editor is DarkCombo or Slider;
+    Size EditorSize(Control c) => c switch
+    {
+        Toggle => new(P(44), P(24)),
+        Slider => new(FieldW, P(28)),
+        _ => new(FieldW, c.Height),
+    };
+
+    int TextW(Row r) => FieldW - (r.Editor == null || Stacked(r) ? 0 : EditorSize(r.Editor).Width + P(24));
+
+    // Positions everything for the current scale and returns the page size
+    public Size Arrange()
+    {
+        int top = Margin + H(fTitle) + P(4) + H(fSub) + P(24);
+        int[] y = [top, top, top];
+        foreach (var sec in Sections)
+        {
+            int x = Margin + sec.Column * (ColW + Gap), cy = y[sec.Column];
+            sec.Head = new Point(x + P(2), cy);
+            cy += H(fHead) + P(10);
+            int cardTop = cy;
+            cy += P(4);
+            foreach (var r in sec.Rows)
+            {
+                r.Shown = !r.Advanced || ShowAdvanced;
+                if (r.Editor != null) r.Editor.Visible = r.Shown;
+                if (!r.Shown) continue;
+                int textH;
+                if (r.Expander) textH = H(fRow);
+                else
+                {
+                    int hint = r.AllHints().Where(h => h != "").Select(h => TextRenderer.MeasureText(h, fHint, new Size(TextW(r), int.MaxValue), Flow).Height).DefaultIfEmpty(0).Max();
+                    textH = H(fRow) + (hint > 0 ? P(3) + hint : 0);
+                }
+                var es = r.Editor == null ? Size.Empty : EditorSize(r.Editor);
+                int rh = 2 * (r.Expander ? P(11) : PadY) + (Stacked(r) ? textH + P(10) + es.Height : Math.Max(textH, es.Height));
+                r.Bounds = new Rectangle(x, cy, ColW, rh);
+                if (r.Editor != null)
+                    r.Editor.Bounds = Stacked(r) ? new Rectangle(x + PadX, cy + rh - PadY - es.Height, es.Width, es.Height)
+                        : new Rectangle(x + ColW - PadX - es.Width, cy + (rh - es.Height) / 2, es.Width, es.Height);
+                cy += rh;
+            }
+            cy += P(4);
+            sec.Card = new Rectangle(x, cardTop, ColW, cy - cardTop);
+            y[sec.Column] = cy + P(24);
+        }
+        int w = 2 * Margin + Columns * ColW + (Columns - 1) * Gap;
+        return new Size(w, y.Max() - P(24) + Margin);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        int lh = H(fTitle);
+        TextRenderer.DrawText(g, Heading, fTitle, new Point(Margin, Margin), Theme.Text, Theme.Bg, One);
+        TextRenderer.DrawText(g, Sub, fSub, new Point(Margin, Margin + lh + P(4)), Theme.Dim, Theme.Bg, One);
+        foreach (var sec in Sections)
+        {
+            if (!e.ClipRectangle.IntersectsWith(Rectangle.Union(sec.Card, new Rectangle(sec.Head, new Size(1, 1))))) continue;
+            TextRenderer.DrawText(g, sec.Title, fHead, sec.Head, Theme.Text, Theme.Bg, One);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var card = new RectangleF(sec.Card.X + 0.5f, sec.Card.Y + 0.5f, sec.Card.Width - 1, sec.Card.Height - 1);
+            Theme.Fill(g, Theme.Card, card, P(10));
+            Theme.Stroke(g, Theme.Line, card, P(10));
+            g.SmoothingMode = SmoothingMode.None;
+            Row? prev = null;
+            foreach (var r in sec.Rows)
+            {
+                if (!r.Shown) continue;
+                if (prev != null) using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, r.Bounds.X + PadX, r.Bounds.Y, r.Bounds.Right - PadX, r.Bounds.Y);
+                PaintRow(g, r);
+                prev = r;
+            }
+        }
+    }
+
+    void PaintRow(Graphics g, Row r)
+    {
+        int x = r.Bounds.X + PadX, tw = TextW(r);
+        if (r.Expander)
+        {
+            int ey = r.Bounds.Y + (r.Bounds.Height - H(fRow)) / 2;
+            string t = r.Title;
+            TextRenderer.DrawText(g, t, fRow, new Point(x, ey), Theme.Dim, Theme.Card, One);
+            float cx = x + W(t, fRow) + P(12), cy = ey + H(fRow) / 2f, a = P(4);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var pen = new Pen(Theme.Dim, Math.Max(1.2f, 1.4f * S)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            g.DrawLines(pen, ShowAdvanced
+                ? [new PointF(cx - a, cy - a / 2), new PointF(cx, cy + a / 2), new PointF(cx + a, cy - a / 2)]
+                : [new PointF(cx - a / 2, cy - a), new PointF(cx + a / 2, cy), new PointF(cx - a / 2, cy + a)]);
+            g.SmoothingMode = SmoothingMode.None;
+            return;
+        }
+        bool enabled = r.Editor?.Enabled ?? true;
+        string hint = r.HintNow();
+        int th = H(fRow);
+        int block = th + (hint == "" ? 0 : P(3) + TextRenderer.MeasureText(hint, fHint, new Size(tw, int.MaxValue), Flow).Height);
+        int y = r.Bounds.Y + PadY + (Stacked(r) || r.Editor == null ? 0 : Math.Max(0, (EditorSize(r.Editor).Height - block) / 2));
+        int titleW = Math.Min(W(r.Title, fRow), tw);
+        TextRenderer.DrawText(g, r.Title, fRow, new Rectangle(x, y, titleW, th), enabled ? Theme.Text : Theme.Faint, Theme.Card, One);
+        if (r.Key != "") KeyCap(g, r.Key, x + titleW + P(8), y + th / 2);
+        if (hint != "") TextRenderer.DrawText(g, hint, fHint, new Rectangle(x, y + th + P(3), tw, TextRenderer.MeasureText(hint, fHint, new Size(tw, int.MaxValue), Flow).Height), enabled ? Theme.Dim : Theme.Faint, Theme.Card, Flow);
+    }
+
+    // Small outlined key cap: the preview's keyboard shortcut for this setting
+    void KeyCap(Graphics g, string key, int x, int cy)
+    {
+        int kw = Math.Max(W(key, fKey) + P(10), P(20)), kh = H(fKey) + P(4);
+        var r = new RectangleF(x + 0.5f, cy - kh / 2f + 0.5f, kw - 1, kh - 1);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Stroke(g, Theme.Edge, r, P(4));
+        g.SmoothingMode = SmoothingMode.None;
+        TextRenderer.DrawText(g, key, fKey, Rectangle.Round(r), Theme.Dim, Theme.Card, One | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+
+    Row? Hit(Point p) => Sections.SelectMany(s => s.Rows).FirstOrDefault(r => r.Shown && r.Bounds.Contains(p));
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        var r = Hit(e.Location);
+        Cursor = r != null && (r.Expander || r.Editor is Toggle { Enabled: true }) ? Cursors.Hand : Cursors.Default;
+        base.OnMouseMove(e);
+    }
+    // Clicking anywhere on a switch row flips the switch; clicking the expander shows or hides the advanced rows
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        var r = Hit(e.Location);
+        if (r?.Expander == true) { ShowAdvanced = !ShowAdvanced; Relayout?.Invoke(); Invalidate(); }
+        else if (r?.Editor is Toggle { Enabled: true } t) { t.Focus(); t.Checked = !t.Checked; }
+        base.OnMouseClick(e);
+    }
+    protected override void OnMouseDown(MouseEventArgs e) { Focus(); base.OnMouseDown(e); }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) foreach (var f in new[] { fTitle, fSub, fHead, fRow, fHint, fKey, EditorFont, DetailFont }) f?.Dispose();
+        base.Dispose(disposing);
+    }
+}
