@@ -67,7 +67,10 @@ sealed class FgScheduler
     public bool LockMin2; // automatic locking: at least 2 refreshes per frame on a fast monitor (over ~110 Hz)
     public double Period => Locked ? DisplayClock.Refresh * Math.Max(LockMin2 && DisplayClock.Refresh < 9 ? 2 : 1, Math.Round(1000.0 / ActiveRate / DisplayClock.Refresh)) : 1000.0 / ActiveRate;
     public double OutFps => 1000.0 / Period;
-    public double Delay => Source - Period + Lag;
+    // Locked to the display, the slots do not sit on the real frames, so a slot just after one needs the next one already:
+    // the hold is a whole source interval (live, the shorter one left ~12 of 72 slots a second repeated). Free grid: the
+    // slots sit on the real frames and one source interval minus a slot is enough.
+    public double Delay => Locked ? Source + Lag : Source - Period + Lag;
     public bool PassThrough => passThrough;
 
     // stats since the last TakeStats
