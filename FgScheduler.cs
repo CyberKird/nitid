@@ -77,7 +77,7 @@ sealed class FgScheduler
     // Locked to the refreshes instead, the slots fell between real frames and all 120 frames a second were made by the model
     // (gen 120 live): soft and odd-looking. With matched clocks the shift barely moves; it glides (at most 1.5 ms a second).
     public bool VblankAlign;
-    double alignShift; bool aligned;
+    double alignShift, settleUntil; bool aligned;
     // Capture rate (samples a second, e.g. 59.94), once measured; DisplayMode picks 119.88 or 120 Hz from it
     public static double CaptureHz;
     int tickN;
@@ -107,7 +107,7 @@ sealed class FgScheduler
     public void Reset()
     {
         frames.Clear(); nextSlot = double.NaN; phaseErr = 0; newRun = 0; recent.Clear(); passThrough = false; truthT = double.NaN;
-        pll = double.NaN; realGaps.Clear();
+        pll = double.NaN; realGaps.Clear(); settleUntil = Pacer.Now + 3000;
         window.Clear(); windowNew = 0;
         active = Auto ? 60 : 0; // Auto climbs from 60 once the cost is known
         if (Auto) cooldownUntil = Pacer.Now + 2000;
@@ -321,7 +321,9 @@ sealed class FgScheduler
         double corr = Math.Clamp(phaseErr * 0.25, -0.25, 0.25);
         phaseErr -= corr;
         nextSlot += Period + corr;
-        Lag += Math.Clamp(lagTarget - Lag, -0.1, 0.1);
+        // Up quickly (late frames), down slowly: live the lag swung 31..44 ms within seconds (a low target, late frames, back
+        // up), and every change of the delay speeds the picture up or slows it down a little (felt as rubber banding)
+        Lag += Math.Clamp(lagTarget - Lag, Pacer.Now < settleUntil ? -0.1 : -0.01, 0.1); // the first seconds settle quickly
     }
 
     // Once a second: lag from recent costs; rate fallback when in-between frames come late, step back up when they fit again
