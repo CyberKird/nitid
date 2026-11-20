@@ -100,7 +100,7 @@ sealed class SettingsForm : Form
                     amd ? "Needed only for AMD Fluid Motion Frames. Off by default." : $"Only AMD Fluid Motion Frames needs it. Leave it off on {gpu!.VendorName}.", "E"),
                 new Row("Skip repeated frames", Tog(() => cfg.SkipDupes, v => cfg.SkipDupes = v), "The window follows the game's real frame rate. Useful for Lossless Scaling.", "D"),
                 new Row("Stats overlay", Tog(() => cfg.Stats, v => cfg.Stats = v), "Live numbers in the top left corner of the preview.", "I"),
-                new Row("Match refresh", Tog(() => cfg.MatchRefresh, v => cfg.MatchRefresh = v), "With frame generation fullscreen, sets the monitor to a multiple of the output rate (144 Hz becomes 120 Hz for 120 fps) so every frame shows equally long, FreeSync or not. Back to normal when the app closes."),
+                new Row("Match refresh", Tog(() => cfg.MatchRefresh, v => cfg.MatchRefresh = v), "Fullscreen, sets the monitor to a multiple of the frame rate (144 Hz becomes 120 Hz: 120 fps, or a 30 fps game without frame generation) so every frame shows equally long, FreeSync or not. Back to normal when the app closes."),
                 new Row("Always on top", Tog(() => cfg.TopMost, v => cfg.TopMost = v, layout: true), "Keeps the preview above other windows.", "T"),
             ]),
         ]);

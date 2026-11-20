@@ -135,7 +135,7 @@ sealed class PreviewForm : Form
         renderer.Vsync = cfg.Vsync;
         renderer.Scaler = cfg.Scaler;
         renderer.Sharpness = cfg.FsrSharpness;
-        renderer.CnnSharpen = cfg.CnnSharpen; Looks.Push(renderer, cfg); DisplayMode.Match(TargetScreen.DeviceName, cfg.MatchRefresh && cfg.Fullscreen && cfg.FrameGen ? (cfg.Auto ? 120 : Settings.ValidRate(cfg.OutputRate)) : 0);
+        renderer.CnnSharpen = cfg.CnnSharpen; Looks.Push(renderer, cfg); DisplayMode.Match(TargetScreen.DeviceName, cfg.MatchRefresh && cfg.Fullscreen ? (!cfg.FrameGen ? 60 : cfg.Auto ? 120 : Settings.ValidRate(cfg.OutputRate)) : 0);
         renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen && Form.ActiveForm == this;
         RestartAudio();
         if (relayout) ApplyMode(); else { TopMost = cfg.TopMost; UpdateHud(); }

@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 
-// Match refresh: while frame generation runs fullscreen, the monitor is set to a refresh that is a whole multiple of the output
-// rate (144 Hz -> 120 Hz for 120 or 60 fps). Live, Windows composed the preview most of the evening (FreeSync off, the screen
+// Match refresh: while the preview runs fullscreen, the monitor is set to a refresh that is a whole multiple of the output
+// rate (144 Hz -> 120 Hz for 120 or 60 fps; without frame generation 60, so a 30 fps game gets exactly 4 refreshes a frame). Live, Windows composed the preview most of the evening (FreeSync off, the screen
 // fixed at 144 Hz), and 120 fps on 144 refreshes shows one frame in five twice as long: "looks like 120 but feels odd".
 // On a matching refresh every frame gets the same time on screen with or without FreeSync. CDS_FULLSCREEN makes the change
 // temporary: Windows puts the saved mode back when the app exits, even after a crash.
