@@ -24,6 +24,7 @@ static class Program
         if (args.Length >= 3 && args[0] == "--fgtest") { FgTest.Run(args[1], args[2], args.Length < 4 || args[3] != "nohud"); return; }
         if (args.Length >= 3 && args[0] == "--scaletest") { ScaleTest.Run(args[1], args[2]); return; }
         if (args.Length >= 3 && args[0] == "--looktest") { LookTest.Run(args[1], args[2], args.Length >= 4 ? args[3] : ""); return; }
+        if (args.Length >= 2 && args[0] == "--settingspreview") { SettingsPreview.Run(args); return; }
         if (args.Length >= 1 && args[0] == "--displayinfo")
         {
             using var f = Vortice.DXGI.DXGI.CreateDXGIFactory1<Vortice.DXGI.IDXGIFactory1>();
@@ -146,8 +147,7 @@ sealed class PreviewForm : Form
     static readonly int[] ScalerOrder = [3, 4, 0, 1, 2]; // S cycles FSR 1 -> AI 2x -> bicubic -> pixel-exact -> bilinear
     void CycleScaler() { cfg.Scaler = ScalerOrder[(Array.IndexOf(ScalerOrder, cfg.Scaler) + 1) % ScalerOrder.Length]; Apply(false, false); }
     void CycleSharpness() { cfg.FsrSharpness = Settings.SharpnessSteps[(Settings.SharpnessIndex(cfg.FsrSharpness) + 1) % Settings.SharpnessSteps.Length]; Apply(false, false); }
-    // Any manual frame generation choice turns Auto off (saved with it)
-    void CycleRate() { cfg.OutputRate = cfg.OutputRate == 60 ? 90 : cfg.OutputRate == 90 ? 120 : 60; cfg.Auto = false; Apply(false, false); }
+    void CycleRate() { cfg.OutputRate = cfg.OutputRate == 60 ? 90 : cfg.OutputRate == 90 ? 120 : 60; cfg.Auto = false; Apply(false, false); } // manual FG choices turn Auto off
     void ToggleFg() { cfg.FrameGen = !cfg.FrameGen; cfg.Auto = false; Apply(false, false); }
     void ToggleTest() { cfg.FgTest = !cfg.FgTest; cfg.Auto = false; Apply(false, false); } void ToggleAuto() { cfg.SetAuto(!cfg.Auto); Apply(false, false); }
     void CyclePace() { cfg.PaceMode = (Math.Clamp(cfg.PaceMode, 0, 2) + 1) % 3; Apply(false, false); }
