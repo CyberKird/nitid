@@ -74,6 +74,33 @@ sealed class FgLive : IFgHost, IDisposable
             m = r.Mark();
         }
         r.WaitMark(m);
+        if (Dump > 0) DumpFrames(t, slot, fresh);
+    }
+
+    // F10 diagnostics: the next in-between frames of a few pairs plus their two real frames, as raw RGBA 1920x1080 files in
+    // %APPDATA%\ElgatoPreview\clips (gen_<n>_<t>.rgba, real_<n>_a/b.rgba). Slow readbacks: a short hitch while it runs.
+    public volatile int Dump;
+    int dumpN; byte[]? dumpBuf;
+    void DumpFrames(float t, int slot, bool fresh)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "clips");
+            Directory.CreateDirectory(dir);
+            dumpBuf ??= new byte[1920 * 1080 * 4];
+            lock (r.Gate)
+            {
+                if (fresh)
+                {
+                    dumpN++;
+                    r.ReadRgb(0, dumpBuf); File.WriteAllBytes(Path.Combine(dir, $"real_{dumpN}_a.rgba"), dumpBuf);
+                    r.ReadRgb(1, dumpBuf); File.WriteAllBytes(Path.Combine(dir, $"real_{dumpN}_b.rgba"), dumpBuf);
+                }
+                r.ReadRgb(2 + slot, dumpBuf); File.WriteAllBytes(Path.Combine(dir, $"gen_{dumpN}_{t:F3}.rgba"), dumpBuf);
+            }
+            if (fresh && dumpN >= 3) Dump = 0; // three pairs are enough
+        }
+        catch { Dump = 0; }
     }
 
     public void Direct() { Presenter.Flush(); lock (r.Gate) r.Draw(data, pitch, fw, fh, yuy2); }

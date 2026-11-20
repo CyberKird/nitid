@@ -259,6 +259,7 @@ sealed class PreviewForm : Form
             case Keys.Escape: Close(); return true;
             case Keys.F2: OpenSettings(); return true;
             case Keys.F9: ClipGrab.Save(); return true;
+            case Keys.F10: if (live != null) live.Dump = 1; return true; // dump real + generated frames (FgLive)
             case Keys.F: case Keys.F11: case Keys.Alt | Keys.Enter: cfg.Fullscreen = true; Apply(false, true); return true;
             case Keys.L: cfg.Fullscreen = false; Apply(false, true); return true;
             case Keys.V: cfg.Vsync = !cfg.Vsync; Apply(false, false); return true;
@@ -278,7 +279,6 @@ sealed class PreviewForm : Form
         }
         return base.ProcessCmdKey(ref msg, key);
     }
-
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         running = false;
