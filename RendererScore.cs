@@ -35,7 +35,7 @@ float PSErr(V i) : SV_Target {
         if (truthTex == null || truthTex.Description.Width != (uint)fw || truthTex.Description.Height != (uint)fh)
         {
             srvTruth?.Dispose(); rtvTruth?.Dispose(); truthTex?.Dispose();
-            truthTex = dev.CreateTexture2D(new Texture2DDescription(Format.R8G8B8A8_UNorm, (uint)fw, (uint)fh, 1, 1, BindFlags.ShaderResource | BindFlags.RenderTarget));
+            truthTex = dev.CreateTexture2D(new Texture2DDescription(RgbFormat, (uint)fw, (uint)fh, 1, 1, BindFlags.ShaderResource | BindFlags.RenderTarget));
             srvTruth = dev.CreateShaderResourceView(truthTex); rtvTruth = dev.CreateRenderTargetView(truthTex);
             for (int k = 0; k < 2; k++)
             {

@@ -58,7 +58,7 @@ float4 PSRcas(V i) : SV_Target { AF1 r, g, b; FsrRcasF(r, g, b, AU2(int2(i.p.xy)
         if (fsrTex != null && fsrW == w && fsrH == h) return;
         srvFsr?.Dispose(); rtvFsr?.Dispose(); fsrTex?.Dispose();
         // RCAS reads neighbours of the EASU result, so EASU goes to an intermediate texture at output size
-        fsrTex = dev.CreateTexture2D(new Texture2DDescription(Format.R8G8B8A8_UNorm, (uint)w, (uint)h, 1, 1, BindFlags.ShaderResource | BindFlags.RenderTarget));
+        fsrTex = dev.CreateTexture2D(new Texture2DDescription(RgbFormat, (uint)w, (uint)h, 1, 1, BindFlags.ShaderResource | BindFlags.RenderTarget));
         srvFsr = dev.CreateShaderResourceView(fsrTex); rtvFsr = dev.CreateRenderTargetView(fsrTex);
         fsrW = w; fsrH = h;
     }

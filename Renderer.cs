@@ -93,7 +93,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         tw = bw = Math.Max(1, w); th = bh = Math.Max(1, h);
         sc = factory.CreateSwapChainForHwnd(dev, hwnd, new SwapChainDescription1
         {
-            Width = (uint)bw, Height = (uint)bh, Format = Format.R8G8B8A8_UNorm,
+            Width = (uint)bw, Height = (uint)bh, Format = RgbFormat,
             BufferUsage = Usage.RenderTargetOutput, BufferCount = 2, SampleDescription = new(1, 0),
             SwapEffect = SwapEffect.FlipDiscard, Flags = SwapChainFlags.AllowTearing,
         });
@@ -109,6 +109,11 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         linear = dev.CreateSamplerState(new SamplerDescription(Filter.MinMagMipLinear, TextureAddressMode.Clamp, TextureAddressMode.Clamp, TextureAddressMode.Clamp));
         samplers[1] = linear; // chroma is half-res: always filtered
     }
+
+    // Full-size RGB frames, in-between frames, the FSR intermediate and the swap chain: 10 bits per channel, so the YUV to
+    // RGB conversion, the warp and the upscale keep their in-between values instead of rounding to 8 bits (less banding in
+    // skies and shadows on the user's 10 bpc desktop)
+    public const Format RgbFormat = Format.R10G10B10A2_UNorm;
 
     public void SetTarget(int w, int h) { tw = Math.Max(1, w); th = Math.Max(1, h); }
 
@@ -329,7 +334,7 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
             ShareResources(maskTex);
         }
         if (rgb[0] != null && rw == fw && rh == fh) return;
-        var desc = new Texture2DDescription(Format.R8G8B8A8_UNorm, (uint)fw, (uint)fh, 1, 1, BindFlags.ShaderResource | BindFlags.RenderTarget);
+        var desc = new Texture2DDescription(RgbFormat, (uint)fw, (uint)fh, 1, 1, BindFlags.ShaderResource | BindFlags.RenderTarget);
         for (int i = 0; i < Ring; i++)
         {
             foreach (var d in new IDisposable?[] { srvRgb[i], rtvRgb[i], rgb[i], srvMidR[i], rtvMidR[i], mid[i] }) d?.Dispose();
@@ -404,9 +409,13 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
     // Self-test only (--fgtest): copy a full-size RGB texture (0 = previous, 1 = current, 2 = in-between) to dst
     public unsafe void ReadRgb(int which, byte[] dst)
     {
-        var src = which switch { 0 => rgb[PrevReal], 1 => rgb[curReal], _ => mid[which - 2] }; // 2.. = in-between slot 0..
+        var src = which switch { 0 => srvRgb[PrevReal], 1 => srvRgb[curReal], _ => srvMidR[which - 2] }; // 2.. = in-between slot 0..
+        // the frames are 10-bit: a 1:1 point pass into an 8-bit copy gives the byte layout the tests read
+        using var t8 = dev.CreateTexture2D(new Texture2DDescription(Format.R8G8B8A8_UNorm, (uint)rw, (uint)rh, 1, 1, BindFlags.RenderTarget));
+        using var r8 = dev.CreateRenderTargetView(t8);
+        Pass(r8, 0, 0, rw, rh, psScPoint!, src);
         using var st = dev.CreateTexture2D(new Texture2DDescription(Format.R8G8B8A8_UNorm, (uint)rw, (uint)rh, 1, 1, BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read));
-        ctx.CopyResource(st, src!);
+        ctx.CopyResource(st, t8);
         var map = ctx.Map(st, 0, MapMode.Read);
         try
         {
