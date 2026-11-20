@@ -71,7 +71,16 @@ sealed class FgScheduler
     // Locked to the display, the slots do not sit on the real frames, so a slot just after one needs the next one already:
     // the hold is a whole source interval (live, the shorter one left ~12 of 72 slots a second repeated). Free grid: the
     // slots sit on the real frames and one source interval minus a slot is enough.
-    public double Delay => Extrapolate ? Lag : Locked ? Source + Lag : Source - Period + Lag;
+    public double Delay => Extrapolate ? Lag : Locked ? Source + Lag : Source - Period + Lag + (VblankAlign ? alignShift : 0);
+    // Vblank align (monitor at a refresh matched to the capture, DisplayMode): the grid stays on the real frames (1 real + 3
+    // made per 33 ms at 120 fps) and the delay is shifted by up to one slot so those slots also sit just before a refresh.
+    // Locked to the refreshes instead, the slots fell between real frames and all 120 frames a second were made by the model
+    // (gen 120 live): soft and odd-looking. With matched clocks the shift barely moves; it glides (at most 1.5 ms a second).
+    public bool VblankAlign;
+    double alignShift; bool aligned;
+    // Capture rate (samples a second, e.g. 59.94), once measured; DisplayMode picks 119.88 or 120 Hz from it
+    public static double CaptureHz;
+    int tickN;
     // Low lag (X): each real frame is shown as soon as it is uploaded and the slots after it are predicted forward from the
     // last pair's motion (t > 1) instead of waiting for the next real frame. Saves the whole interpolation hold (~25 ms at
     // 120 fps); the price is short artifacts where motion changes suddenly or something comes out from behind an object.
@@ -118,7 +127,7 @@ sealed class FgScheduler
         if (!double.IsNaN(lastSample))
         {
             double dt = arrival - lastSample;
-            if (dt > 10 && dt < 25) { tick = tick * 0.95 + dt * 0.05; arrJit = arrJit * 0.95 + Math.Abs(dt - tick) * 0.05; }
+            if (dt > 10 && dt < 25) { tick = tick * 0.95 + dt * 0.05; arrJit = arrJit * 0.95 + Math.Abs(dt - tick) * 0.05; if (++tickN > 600) CaptureHz = 1000.0 / tick; }
         }
         lastSample = arrival;
         if (active != 0 && active >= Rate) active = 0; // the user lowered the rate to (or below) the fallback
@@ -192,6 +201,15 @@ sealed class FgScheduler
             phaseErr = DisplayClock.Nearest(nextSlot + Lead) - Lead - nextSlot; // within half a refresh
             return;
         }
+        if (VblankAlign && DisplayClock.Ok)
+        {
+            double d = DisplayClock.Nearest(target + Lead) - Lead - target, old = alignShift; // how far from a good present moment
+            if (!aligned || double.IsNaN(nextSlot)) { alignShift = ((alignShift + d) % p + p) % p; aligned = true; }
+            else alignShift += Math.Clamp(d, -0.05, 0.05);
+            if (alignShift >= p) alignShift -= p; else if (alignShift < 0) alignShift += p; // only when the clocks differ
+            target += alignShift - old;
+        }
+        else aligned = false;
         if (double.IsNaN(nextSlot))
         {
             nextSlot = Math.Max(target, pres.LastAt + p); // first frame of a run: start the grid on it

@@ -26,10 +26,9 @@ static class DisplayMode
     static string? changed;   // device we set a temporary mode on
     static string key = "";
     public static string Note { get; private set; } = "";
-    // The monitor runs at a refresh we set to match the rate: pacing Auto then always sits on the refreshes. Its direct/composed
-    // signal (present-to-screen time) no longer tells the two apart at a fixed 120 Hz (6-12 ms both, live), so it flipped
-    // between the free and locked grid, and each switch moved the picture's timeline (felt as rubber banding); a free 120 fps
-    // grid also slides against a fixed 120 Hz and doubles a frame now and then.
+    // The monitor runs at a refresh matched to the rate: pacing Auto then uses the vblank-aligned grid (FgScheduler.VblankAlign)
+    // and ignores its direct/composed signal, which no longer tells the two apart at a fixed 120 Hz (6-12 ms both, live): it
+    // flipped between grids, and each switch moved the picture's timeline (felt as rubber banding).
     public static bool Active => matched;
     static bool matched;
     static System.Threading.Timer? recheck;
@@ -59,10 +58,20 @@ static class DisplayMode
             if (fps <= 0) return;
             var saved = Get(device, RegistryMode);
             if (saved.dmDisplayFrequency <= 0) return;
-            int best = 0;
+            // Candidates: whole multiples of the rate, plus their 1000/1001 twins (119 = 119.88 Hz). Once the capture rate is
+            // known (59.94 from a PS5), the refresh that is an exact multiple of it wins, so the frame grid never slides
+            // against the monitor; until then the plain multiple.
+            int best = 0; double bestErr = double.MaxValue, cap = FgScheduler.CaptureHz;
             foreach (var m in Modes(device))
-                if (m.dmPelsWidth == saved.dmPelsWidth && m.dmPelsHeight == saved.dmPelsHeight && m.dmDisplayFrequency % fps == 0
-                    && m.dmDisplayFrequency <= saved.dmDisplayFrequency && m.dmDisplayFrequency > best) best = m.dmDisplayFrequency;
+            {
+                int f = m.dmDisplayFrequency;
+                if (m.dmPelsWidth != saved.dmPelsWidth || m.dmPelsHeight != saved.dmPelsHeight || f > saved.dmDisplayFrequency) continue;
+                bool exact = f % fps == 0, twin = (f + 1) % fps == 0;
+                if (!exact && !twin) continue;
+                double hz = exact ? f : (f + 1) / 1.001;
+                double err = cap > 20 ? Math.Abs(hz / cap - Math.Round(hz / cap)) : twin ? 1 : 0;
+                if (err < bestErr - 1e-4 || (Math.Abs(err - bestErr) <= 1e-4 && f > best)) { best = f; bestErr = err; }
+            }
             if (best == 0) { Note = $"no {fps}-multiple refresh at {saved.dmPelsWidth}x{saved.dmPelsHeight}"; return; }
             var cur = Get(device, CurrentMode);
             // already there and either ours or the user's own setting: nothing to do (a mode left by a closing copy is not ours,
@@ -70,7 +79,7 @@ static class DisplayMode
             if (cur.dmDisplayFrequency == best && (changed == device || saved.dmDisplayFrequency == best)) { matched = true; if (changed == null) Note = ""; return; }
             var dm = saved; dm.dmDisplayFrequency = best; dm.dmFields |= FieldsFreq;
             int r = ChangeDisplaySettingsExW(device, ref dm, IntPtr.Zero, CdsFullscreen, IntPtr.Zero);
-            if (r == 0) { changed = device; matched = true; Note = $"monitor at {best} Hz while playing (back to {saved.dmDisplayFrequency} on exit)"; }
+            if (r == 0) { changed = device; matched = true; Note = $"monitor at {best} Hz while playing (capture {cap:F2} Hz; back to {saved.dmDisplayFrequency} on exit)"; }
             else Note = $"could not set {best} Hz (code {r})";
         }
         catch (Exception e) { Note = "refresh match failed: " + e.Message; }

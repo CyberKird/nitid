@@ -32,7 +32,9 @@ static class DisplayClock
     static double Nominal(string device)
     {
         var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
-        return EnumDisplaySettingsW(device, -1, ref dm) && dm.dmDisplayFrequency > 20 ? 1000.0 / dm.dmDisplayFrequency : double.NaN;
+        if (!EnumDisplaySettingsW(device, -1, ref dm) || dm.dmDisplayFrequency <= 20) return double.NaN;
+        int f = dm.dmDisplayFrequency; // 59, 119 ... are the 1000/1001 rates (59.94, 119.88)
+        return (f + 1) % 30 == 0 ? 1000.0 * 1.001 / (f + 1) : 1000.0 / f;
     }
 
     // Starts (once) the vblank thread; output() returns the output the window is on now (checked every 2 s)
