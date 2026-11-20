@@ -62,7 +62,9 @@ static partial class FgHarness
                 fg.Run(t); r.Interpolate(fg.Flow, fg.Mask, false, 0); r.ReadRgb(2, mid);
                 for (int j = 0; j < blend.Length; j++) blend[j] = (byte)Math.Round(ra[j] * (1 - t) + rb[j] * t);
                 double pr = Psnr(mid, truths[i - 1]), pb = Psnr(blend, truths[i - 1]), pp = Psnr(t < 0.5 ? ra : rb, truths[i - 1]), pa = Psnr(ra, truths[i - 1]);
-                Console.WriteLine($"  t={t:F3}: RIFE {pr:F2} dB   blend {pb:F2}   nearest real {pp:F2}   repeat (30 fps) {pa:F2}");
+                fg.Run(0.5f); r.Interpolate(fg.Flow, fg.Mask, false, 0, 0.5f, t); r.ReadRgb(2, mid);
+                double pq = Psnr(mid, truths[i - 1]);
+                Console.WriteLine($"  t={t:F3}: RIFE {pr:F2} dB   one run retimed {pq:F2}   blend {pb:F2}   nearest real {pp:F2}   repeat (30 fps) {pa:F2}");
                 Check(pr > pb + 3 && pr > pp + 3, $"RIFE beats blend and repeat at t={t:F3}");
                 if (name == "pan90" && i == 1) File.WriteAllBytes(Path.Combine(dir, "pan90_t033.rgba"), mid);
             }

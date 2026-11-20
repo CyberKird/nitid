@@ -39,7 +39,8 @@ sealed class FrameGen : IDisposable
     }
 
     // The renderer's view of the shared textures; Next() flips which half texture the next real frame goes to (the newest)
-    public FgLink Next() { share.Link.Cur ^= 1; return share.Link; }
+    public long Pair { get; private set; } // counts real frames: a new pair starts with every Next()
+    public FgLink Next() { Pair++; share.Link.Cur ^= 1; return share.Link; }
     public FgLink Flow => share.Link;
     public FgLink Mask => share.Link;
 

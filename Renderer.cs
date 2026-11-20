@@ -239,7 +239,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
     const string FgHlsl = @"
 Texture2D T0 : register(t0); Texture2D T1 : register(t1); Texture2D Fl : register(t2); Texture2D Mk : register(t3);
 SamplerState SL : register(s0);
-cbuffer C : register(b0) { float2 src; float steady; float tol; };
+cbuffer C : register(b0) { float2 src; float steady; float tol; float s0; float s1; float tb; float tt; };
 struct V { float4 p : SV_Position; float2 t : TEXCOORD0; };
 float4 PSHalf(V i) : SV_Target { return T0.SampleLevel(SL, float2(i.t.x, i.t.y * 1088.0 / 1080.0), 0); } // 2x2 average, bottom rows clamp
 float Mx(float3 v) { return max(max(v.x, v.y), v.z); }
@@ -248,6 +248,11 @@ float4 PSMid(V i) : SV_Target {
     float2 fuv = float2(px.x / src.x, px.y / 1088.0 * (src.y / 1080.0));
     float4 f = Fl.SampleLevel(SL, fuv, 0) * 2.0;         // half-size pixels -> full-size pixels
     float m = Mk.SampleLevel(SL, fuv, 0).r;
+    // Retiming (one model run per real pair): the flow was estimated for moment tb and is scaled to moment tt (linear motion),
+    // the blend weight moves toward the nearer real frame. tb == tt leaves both unchanged.
+    f.xy *= s0; f.zw *= s1;
+    float wa = m * (1.0 - tt) / max(1.0 - tb, 1e-3), wb = (1.0 - m) * tt / max(tb, 1e-3);
+    m = wa / max(wa + wb, 1e-6);
     float3 a = T0.SampleLevel(SL, (px + f.xy) / src, 0).rgb;
     float3 b = T1.SampleLevel(SL, (px + f.zw) / src, 0).rgb;
     float3 o = a * m + b * (1.0 - m);
@@ -328,7 +333,7 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
             psScCubic = dev.CreatePixelShader(Compiler.Compile(FgHlsl, "PSSc", "fg", "ps_5_0").Span);
             psScPoint = dev.CreatePixelShader(Compiler.Compile(FgHlsl, "PSSp", "fg", "ps_5_0").Span);
             psScLinear = dev.CreatePixelShader(Compiler.Compile(FgHlsl, "PSSl", "fg", "ps_5_0").Span);
-            cb = dev.CreateBuffer(new BufferDescription(16, BindFlags.ConstantBuffer));
+            cb = dev.CreateBuffer(new BufferDescription(32, BindFlags.ConstantBuffer));
             maskTex = dev.CreateTexture2D(new Texture2DDescription(Format.R16_Float, HalfW, HalfH, 1, 1, BindFlags.ShaderResource | BindFlags.UnorderedAccess));
             srvMask = dev.CreateShaderResourceView(maskTex);
             ShareResources(maskTex);
@@ -382,10 +387,12 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
 
     // Build the in-between frame of (PrevReal, CurReal) from the model's flow (fp16 x4) and mask (fp16) into in-between slot
     // `slot`; the GPU waits for the model
-    public unsafe void Interpolate(FgLink flow, FgLink mask, bool steady, int slot = 0)
+    // baseT/t: the model ran for moment baseT, the frame is wanted at t (retimed in the shader); default: the model's own moment
+    public unsafe void Interpolate(FgLink flow, FgLink mask, bool steady, int slot = 0, float baseT = -1, float t = -1)
     {
         UnpackMask(flow);
-        float* c = stackalloc float[4] { rw, rh, steady ? 1f : 0f, 8f / 255f };
+        float tb = baseT < 0 ? 0.5f : baseT, tt = baseT < 0 ? 0.5f : t;
+        float* c = stackalloc float[8] { rw, rh, steady ? 1f : 0f, 8f / 255f, tt / tb, (1 - tt) / (1 - tb), tb, tt };
         ctx.UpdateSubresource(cb!, 0u, null, (IntPtr)c, 0u, 0u);
         srv4[0] = srvPrev; srv4[1] = srvCur; srv4[2] = srvFlow; srv4[3] = srvMask;
         Pass(rtvMidR[slot]!, 0, 0, rw, rh, psMid!, srv4);
