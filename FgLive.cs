@@ -65,12 +65,13 @@ sealed class FgLive : IFgHost, IDisposable
         // GPU work (~0.1 ms under the lock), so it needs no Presenter.Clear.
         // Reuse: one model run per real pair (at 1/2), the other moments retimed in the warp shader. At 120 fps that is one run
         // instead of three per 33 ms; measured live, three runs left ~5 of 120 slots a second unfilled (judder).
-        bool fresh = !ReuseFlow || ranPair != fg.Pair;
-        if (fresh) { fg.Run(ReuseFlow ? 0.5f : t); ranPair = ReuseFlow ? fg.Pair : -1; } // the model's own D3D12 queue: no renderer context needed
+        // t > 1 (low lag, predicted past the newest real frame) always reuses the 1/2 run: the model only knows 0..1
+        bool reuse = ReuseFlow || t > 1, fresh = !reuse || ranPair != fg.Pair;
+        if (fresh) { fg.Run(reuse ? 0.5f : t); ranPair = reuse ? fg.Pair : -1; } // the model's own D3D12 queue: no renderer context needed
         ulong m;
         lock (r.Gate)
         {
-            if (ReuseFlow) r.Interpolate(fg.Flow, fg.Mask, Steady, slot, 0.5f, t); else r.Interpolate(fg.Flow, fg.Mask, Steady, slot);
+            if (reuse) r.Interpolate(fg.Flow, fg.Mask, Steady, slot, 0.5f, t); else r.Interpolate(fg.Flow, fg.Mask, Steady, slot);
             m = r.Mark();
         }
         r.WaitMark(m);

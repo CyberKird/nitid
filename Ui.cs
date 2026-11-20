@@ -44,6 +44,7 @@ sealed class Settings
         Scaler = 3; SkipDupes = true; Vsync = false; SteadyHud = false; PaceMode = PaceAuto.Auto;
     }
     public int PaceMode { get; set; } // K: 0 auto (on refreshes only while Windows composes the window), 1 always on refreshes, 2 free rate
+    public bool FgLowLag { get; set; } // X: frame generation predicts past the newest real frame (no interpolation hold, some artifacts)
     public bool FgBestQuality { get; set; } // frame generation: model run for every in-between frame (exact motion, more GPU) instead of one per real pair
     public bool SteadyHud { get; set; } // keep pixels that did not change between real frames (H); off: RIFE alone scored better in tests
     public bool Exclusive { get; set; } // exclusive fullscreen, needed for AMD AFMF on RX 6000
@@ -182,6 +183,7 @@ sealed class SettingsForm : Form
         ckFg = Check(t, "Frame generation for 30 fps games (RIFE, G)", cfg.FrameGen, v => { cfg.FrameGen = v; cfg.Auto = false; }, false, false);
         ckTest = Check(t, "Frame generation test mode (P): a 60 fps source shown as 30 + generated frames, with a score", cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }, false, false);
         Check(t, "Frame generation quality: best (model for every generated frame, more GPU); off = fast (one model run per real pair)", cfg.FgBestQuality, v => cfg.FgBestQuality = v, false, false);
+        Check(t, "Frame generation low lag (X): predicts ahead instead of waiting for the next real frame, ~25 ms less delay, some artifacts on sudden moves", cfg.FgLowLag, v => cfg.FgLowLag = v, false, false);
         Check(t, Adapters.Current?.Vendor == GpuVendor.Amd ? "Exclusive fullscreen (for AMD Fluid Motion Frames, off by default)" : $"Exclusive fullscreen (only AMD Fluid Motion Frames needs it; leave off on {Adapters.Current?.VendorName})", cfg.Exclusive, v => cfg.Exclusive = v, false, false);
         Check(t, "VSync (off = lowest latency, may tear)", cfg.Vsync, v => cfg.Vsync = v, false, false);
         Check(t, "Show stats overlay", cfg.Stats, v => cfg.Stats = v, false, false);

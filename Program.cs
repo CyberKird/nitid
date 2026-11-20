@@ -149,8 +149,7 @@ sealed class PreviewForm : Form
     // Any manual frame generation choice turns Auto off (saved with it)
     void CycleRate() { cfg.OutputRate = cfg.OutputRate == 60 ? 90 : cfg.OutputRate == 90 ? 120 : 60; cfg.Auto = false; Apply(false, false); }
     void ToggleFg() { cfg.FrameGen = !cfg.FrameGen; cfg.Auto = false; Apply(false, false); }
-    void ToggleTest() { cfg.FgTest = !cfg.FgTest; cfg.Auto = false; Apply(false, false); }
-    void ToggleAuto() { cfg.SetAuto(!cfg.Auto); Apply(false, false); }
+    void ToggleTest() { cfg.FgTest = !cfg.FgTest; cfg.Auto = false; Apply(false, false); } void ToggleAuto() { cfg.SetAuto(!cfg.Auto); Apply(false, false); }
     void CyclePace() { cfg.PaceMode = (Math.Clamp(cfg.PaceMode, 0, 2) + 1) % 3; Apply(false, false); }
     readonly PaceAuto pace = new();
 
@@ -226,6 +225,7 @@ sealed class PreviewForm : Form
             Item("Frame generation test mode (score)", cfg.FgTest, ToggleTest, "P"),
             Item("Pace to the monitor: " + PaceAuto.Names[Math.Clamp(cfg.PaceMode, 0, 2)], false, CyclePace, "K"),
             Item("Frame generation quality: " + (cfg.FgBestQuality ? "best" : "fast"), cfg.FgBestQuality, () => { cfg.FgBestQuality = !cfg.FgBestQuality; Apply(false, false); }),
+            Item("Frame generation low lag (predicts ahead, ~25 ms less delay, some artifacts)", cfg.FgLowLag, () => { cfg.FgLowLag = !cfg.FgLowLag; Apply(false, false); }, "X"),
             Item("Steady HUD (frame generation)", cfg.SteadyHud, () => { cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); }, "H"),
             Item(Adapters.Current?.Vendor == GpuVendor.Amd ? "Exclusive fullscreen (AMD AFMF)" : $"Exclusive fullscreen (only AMD AFMF needs it; {Adapters.Current?.VendorName})", cfg.Exclusive,() => { cfg.Exclusive = !cfg.Exclusive; Apply(false, false); }, "E"),
             Item("Show stats", cfg.Stats, () => { cfg.Stats = !cfg.Stats; Apply(false, false); }, "I"),
@@ -276,6 +276,7 @@ sealed class PreviewForm : Form
             case Keys.E: cfg.Exclusive = !cfg.Exclusive; Apply(false, false); return true;
             case Keys.I: cfg.Stats = !cfg.Stats; Apply(false, false); return true;
             case Keys.T: cfg.TopMost = !cfg.TopMost; Apply(false, false); return true;
+            case Keys.X: cfg.FgLowLag = !cfg.FgLowLag; Apply(false, false); return true;
         }
         return base.ProcessCmdKey(ref msg, key);
     }
@@ -423,13 +424,12 @@ sealed class PreviewForm : Form
                 var sch = live.Scheduler;
                 bool auto = cfg.Auto && !cfg.FgTest;
                 live.Steady = cfg.SteadyHud;
-                live.ReuseFlow = !cfg.FgBestQuality;
+                live.ReuseFlow = !cfg.FgBestQuality; sch.Extrapolate = cfg.FgLowLag && !cfg.FgTest;
                 sch.Rate = auto ? 120 : Settings.ValidRate(cfg.OutputRate); // Auto: up to 120, the fallback finds what fits
                 sch.TestMode = cfg.FgTest;
                 sch.Auto = auto;
                 bool lockNow = pace.Lock(cfg.PaceMode, live.Presenter.Latency);
-                // locking never uses every refresh: 144 fps was measured too heavy (late frames, ~40 ms delay; the user felt the
-                // lag every time K reached "on" with the rate at 120)
+                // locking never uses every refresh: 144 fps was measured too heavy (late frames, ~40 ms delay, felt as lag)
                 sch.LockMin2 = true;
                 if (lockNow != sch.DisplayLock) { sch.DisplayLock = lockNow; if (fgOn) sch.Reset(); }
                 if (!fgOn || testOn != cfg.FgTest || autoOn != auto) { sch.Reset(); fgOn = true; testOn = cfg.FgTest; autoOn = auto; }

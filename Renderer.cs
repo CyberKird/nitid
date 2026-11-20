@@ -269,6 +269,8 @@ float4 PSMid(V i) : SV_Target {
     // Detail: bilinear warping plus a soft 50/50 blend kept only 78% of a real frame's fine detail on the user's GTA clips
     // (skin and hair looked like plastic). Catmull-Rom warping and a twice as decisive blend weight keep ~100%.
     m = saturate((m - 0.5) * 2.0 + 0.5);
+    // Past the newest real frame (low lag): only B can be moved forward along the motion (s1 < 0); A is left out
+    if (tt > 1.0) m = 0.0;
     float3 a = Cr(T0, (px + f.xy) / src);
     float3 b = Cr(T1, (px + f.zw) / src);
     float3 o = a * m + b * (1.0 - m);
@@ -280,7 +282,7 @@ float4 PSMid(V i) : SV_Target {
         int2 q = int2(px); float d = 0;
         [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++)
             d = max(d, Mx(abs(T0.Load(int3(q + int2(x, y), 0)).rgb - T1.Load(int3(q + int2(x, y), 0)).rgb)));
-        float3 still = (T0.Load(int3(q, 0)).rgb + T1.Load(int3(q, 0)).rgb) * 0.5;
+        float3 still = tt > 1.0 ? T1.Load(int3(q, 0)).rgb : (T0.Load(int3(q, 0)).rgb + T1.Load(int3(q, 0)).rgb) * 0.5;
         float keep = (1.0 - saturate((d - tol) / tol)) * saturate((Mx(abs(o - still)) - 3.0 * tol) / tol);
         o = lerp(o, still, keep);
     }

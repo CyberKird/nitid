@@ -70,7 +70,12 @@ sealed class FgScheduler
     // Locked to the display, the slots do not sit on the real frames, so a slot just after one needs the next one already:
     // the hold is a whole source interval (live, the shorter one left ~12 of 72 slots a second repeated). Free grid: the
     // slots sit on the real frames and one source interval minus a slot is enough.
-    public double Delay => Locked ? Source + Lag : Source - Period + Lag;
+    public double Delay => Extrapolate ? Lag : Locked ? Source + Lag : Source - Period + Lag;
+    // Low lag (X): each real frame is shown as soon as it is uploaded and the slots after it are predicted forward from the
+    // last pair's motion (t > 1) instead of waiting for the next real frame. Saves the whole interpolation hold (~25 ms at
+    // 120 fps); the price is short artifacts where motion changes suddenly or something comes out from behind an object.
+    bool ex;
+    public bool Extrapolate { get => ex; set { if (ex != value) { ex = value; Reset(); } } }
     public bool PassThrough => passThrough;
 
     // stats since the last TakeStats
@@ -209,6 +214,16 @@ sealed class FgScheduler
             if (k < 0) { Skipped++; Advance(); continue; } // older than anything still held
             var a = frames[k];
             if (Math.Abs(at - a.T) <= snap) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; Advance(); continue; } // a real frame
+            if (k == frames.Count - 1 && Extrapolate)
+            {
+                if (a.Id != shownId) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; Advance(); continue; } // newest real first
+                if (lastSample + tick - Margin + Lag <= s + (Steady(k) ? 1.0 : 0)) return; // the next real may still land here
+                double span = k > 0 ? a.T - frames[k - 1].T : 0, ahead = at - a.T;
+                // one source interval ahead at most, never across a cut; past that the newest real frame is held
+                if (k == 0 || a.Cut || span < 10 || ahead > span * 1.1) { Holds++; HoldNote(ahead, Steady(k)); pres.Gap(); Advance(); continue; }
+                MakeMid(s, p, 1 + (float)Math.Min(ahead / span, 1.0), a);
+                Advance(); continue;
+            }
             if (k == frames.Count - 1 && Locked && a.T + Source + genAvg > s + Margin)
             {
                 // Display lock: the grid does not follow the real frames, so a slot can fall just after the newest one, before the
@@ -235,31 +250,39 @@ sealed class FgScheduler
             }
             var b = frames[k + 1];
             if (b.Cut || k + 1 != frames.Count - 1) { if (b.Cut) Holds++; else Skipped++; pres.Gap(); Advance(); continue; }
-            float t = (float)((at - a.T) / (b.T - a.T));
-            int slot = midNext; midNext = (midNext + 1) % Ring;
-            pres.WaitFree(Ring + slot);
-            double g0 = Pacer.Now;
-            if (g0 + genAvg > s + p / 2)
-            {
-                // cannot be ready in time any more: do not spend the GPU on it (that would push every later frame back too)
-                Late++; lateWin++; Skipped++; pres.Gap(); Advance();
-                // the estimate only learns from frames that are made: decay it here, or one slow frame (seen live after a
-                // restart) stops generation for good ("gen 0, skipped 95" every second)
-                genAvg = Math.Max(2, genAvg * 0.85);
-                continue;
-            }
-            host.Generate(t, slot);
-            double ready = Pacer.Now;
-            if (Debug && ready > s + Margin) Console.WriteLine($"    late {ready - s:F2} ms: slot {s:F1} arrival {b.T:F1} last {lastSample:F1} t {t:F3} lag {Lag:F1} D {Delay:F1} gen {ready - g0:F1}");
-            genCost.Add(ready - g0);
-            genAvg = genAvg * 0.8 + (ready - g0) * 0.2;
-            pairNeed = double.IsNaN(pairNeed) ? ready - s + Lag : Math.Max(pairNeed, ready - s + Lag);
-            Generated++;
-            if (ready > s + Margin) { Late++; lateWin++; }
-            if (TestMode && !double.IsNaN(truthT) && Math.Abs(at - truthT) < 3) { host.Score(slot, a.Ring); truthT = double.NaN; }
-            if (ready <= s + p / 2) pres.Enqueue(s, Ring + slot, p / 2); else { Skipped++; pres.Gap(); }
+            MakeMid(s, p, (float)((at - a.T) / (b.T - a.T)), a);
             Advance();
         }
+    }
+
+    // One generated frame at moment t of the newest pair (t > 1: predicted past the newest real frame), queued for slot s.
+    // False when it could not be made in time (the slot is left to the previous picture).
+    bool MakeMid(double s, double p, float t, Real a)
+    {
+        double at = s - Delay;
+        int slot = midNext; midNext = (midNext + 1) % Ring;
+        pres.WaitFree(Ring + slot);
+        double g0 = Pacer.Now;
+        if (g0 + genAvg > s + p / 2)
+        {
+            // cannot be ready in time any more: do not spend the GPU on it (that would push every later frame back too)
+            Late++; lateWin++; Skipped++; pres.Gap();
+            // the estimate only learns from frames that are made: decay it here, or one slow frame (seen live after a
+            // restart) stops generation for good ("gen 0, skipped 95" every second)
+            genAvg = Math.Max(2, genAvg * 0.85);
+            return false;
+        }
+        host.Generate(t, slot);
+        double ready = Pacer.Now;
+        if (Debug && ready > s + Margin) Console.WriteLine($"    late {ready - s:F2} ms: slot {s:F1} newest {a.T:F1} last {lastSample:F1} t {t:F3} lag {Lag:F1} D {Delay:F1} gen {ready - g0:F1}");
+        genCost.Add(ready - g0);
+        genAvg = genAvg * 0.8 + (ready - g0) * 0.2;
+        pairNeed = double.IsNaN(pairNeed) ? ready - s + Lag : Math.Max(pairNeed, ready - s + Lag);
+        Generated++;
+        if (ready > s + Margin) { Late++; lateWin++; }
+        if (TestMode && !double.IsNaN(truthT) && Math.Abs(at - truthT) < 3) { host.Score(slot, a.Ring); truthT = double.NaN; }
+        if (ready <= s + p / 2) { pres.Enqueue(s, Ring + slot, p / 2); return true; }
+        Skipped++; pres.Gap(); return false;
     }
 
     // The last three real steps up to frame k were all ~33 ms (a steady 30 fps game, not a random 2/3 tick pattern)

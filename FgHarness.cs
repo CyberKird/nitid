@@ -14,6 +14,7 @@ static partial class FgHarness
                 "--fgsched" => Sched(a.Length > 1 ? a[1] : null),
                 "--fgquality" when a.Length > 1 => Quality(a[1]),
                 "--fghalo" when a.Length > 1 => Halo(a[1]),
+                "--fgextra" when a.Length > 1 => Extra(a[1]),
                 "--fgtestmode" when a.Length > 1 => TestMode(a[1]),
                 _ => Usage(),
             };
@@ -51,7 +52,7 @@ static partial class FgHarness
     }
 
     // A capture of `seconds` at 60 Hz: ticksPer(i) = how many capture ticks game frame i stays on screen (2 = steady 30 fps)
-    record Scenario(string Name, int Rate, double GenMs, Func<int, int> TicksPer, bool Test = false, double Seconds = 4, bool Auto = false, Func<double, double>? GenAt = null, double ArrJitMs = 0);
+    record Scenario(string Name, int Rate, double GenMs, Func<int, int> TicksPer, bool Test = false, double Seconds = 4, bool Auto = false, Func<double, double>? GenAt = null, double ArrJitMs = 0, bool LowLag = false);
 
     static int Sched(string? only)
     {
@@ -63,6 +64,9 @@ static partial class FgHarness
             new("steady 30 fps, 120 out", 120, 5, _ => 2),
             new("steady 30 fps, 120 out, arrival jitter 0..6 ms (live clock)", 120, 5, _ => 2, Seconds: 6, ArrJitMs: 6),
             new("hitches A A A B every 7th frame, 120 out", 120, 5, i => i % 7 == 6 ? 3 : 2),
+            new("steady 30 fps, 120 out, low lag", 120, 5, _ => 2, LowLag: true),
+            new("steady 30 fps, 120 out, low lag, arrival jitter 0..6 ms (live clock)", 120, 5, _ => 2, Seconds: 6, ArrJitMs: 6, LowLag: true),
+            new("hitches A A A B every 7th frame, 120 out, low lag", 120, 5, i => i % 7 == 6 ? 3 : 2, LowLag: true),
             new("base PS5 under 30 (random 2/3 ticks), 90 out", 90, 5, _ => rnd.NextDouble() < 0.25 ? 3 : 2),
             new("too slow for 120 (11 ms per frame): fallback", 120, 11, _ => 2, Seconds: 6),
             new("60 fps game: pass-through", 120, 5, _ => 1),
@@ -83,7 +87,7 @@ static partial class FgHarness
         Console.WriteLine($"{sc.Name}:");
         var sim = new Sim { GenMs = sc.GenMs };
         var pres = new FgPresenter(Renderer.Ring * 2, img => sim.pending = img, () => sim.Present(sim.pending));
-        var sch = new FgScheduler(sim, pres) { Rate = sc.Rate, TestMode = sc.Test, Auto = sc.Auto };
+        var sch = new FgScheduler(sim, pres) { Rate = sc.Rate, TestMode = sc.Test, Auto = sc.Auto, Extrapolate = sc.LowLag };
         sch.Reset();
         var trace = new List<(double t, int rate, bool pass)>();
         var jr = new Random(3);
@@ -152,9 +156,12 @@ static partial class FgHarness
             Check(jit.p99 < 1.0, $"present spacing within 1 ms (p99 {jit.p99:F3})");
             Check(gaps.Count > 0 && gaps.All(g => Math.Abs(g - p) < 1.0), $"every interval {p:F2} +-1 ms (min {gaps.DefaultIfEmpty().Min():F2} max {gaps.DefaultIfEmpty().Max():F2})");
             int k = sc.Rate / 30;
-            var want = Enumerable.Range(1, k - 1).Select(j => (float)j / k).ToArray();
-            int bad = sim.ts.Skip(sim.ts.Count / 4).Count(t => want.All(w => Math.Abs(t - w) > 0.03f));
-            if (bad > 0) Console.WriteLine("  odd timesteps: " + string.Join(" ", sim.ts.Skip(sim.ts.Count / 4).Where(t => want.All(w => Math.Abs(t - w) > 0.03f)).Select(t => t.ToString("F3"))));
+            var want = Enumerable.Range(1, k - 1).Select(j => (sc.LowLag ? 1f : 0f) + (float)j / k).ToArray();
+            if (sc.LowLag) Check(sch.Delay < 12, $"low lag: real frames shown {sch.Delay:F1} ms after arrival (interpolation holds ~25 + lag)");
+            // low lag measures t against the last real step, so arrival noise counts once more (0.05 = ~1.7 ms at 30 fps)
+            float tolT = sc.LowLag && sc.ArrJitMs > 0 ? 0.05f : 0.03f;
+            int bad = sim.ts.Skip(sim.ts.Count / 4).Count(t => want.All(w => Math.Abs(t - w) > tolT));
+            if (bad > 0) Console.WriteLine("  odd timesteps: " + string.Join(" ", sim.ts.Skip(sim.ts.Count / 4).Where(t => want.All(w => Math.Abs(t - w) > tolT)).Select(t => t.ToString("F3"))));
             Check(bad == 0, $"timesteps are {string.Join(", ", want.Select(w => w.ToString("F3")))} (off: {bad})");
             Check(sch.Fallbacks == 0, "no fallback");
         }
