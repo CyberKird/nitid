@@ -480,7 +480,7 @@ sealed class PreviewForm : Form
                             + $"\n  pacing jitter p50 {ps.jit.p50:F2} p99 {ps.jit.p99:F2} ms ({disp})   over 1 ms {ps.overdue}   dropped {ps.dropped}   clock {clock.Source}";
                         if (sch.TestMode) fgLine += "\n  test mode: " + sch.ScoreText;
                         if (sch.Auto) fgLine = "\nAuto: " + sch.AutoNote + fgLine;
-                        StatsLog.Write($"out {ps.presented}/s at {sch.OutFps:F0}  gen {g}  held {holds}  late {lt}  skipped {skipped}  cuts {cuts}  real gaps 17:{sch.Int17} 33:{sch.Int33} 50:{sch.Int50} 67+:{sch.IntLong}  delay {sch.Delay:F1}  {pace.Note(cfg.PaceMode)}");
+                        StatsLog.Write($"out {ps.presented}/s at {sch.OutFps:F0}  gen {g}  held {holds}  late {lt}  skipped {skipped}  cuts {cuts}  real gaps 17:{sch.Int17} 33:{sch.Int33} 50:{sch.Int50} 67+:{sch.IntLong}  delay {sch.Delay:F1}  {pace.Note(cfg.PaceMode)}{sch.TakeHoldNote()}");
                         sch.Int17 = sch.Int33 = sch.Int50 = sch.IntLong = 0;
                     }
                     else if (cfg.Auto && !(fw == 1920 && fh == 1080)) fgLine = "\nAuto: direct, not 1080p";

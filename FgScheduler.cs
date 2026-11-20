@@ -74,6 +74,10 @@ sealed class FgScheduler
     public int Generated, Late, Holds, Cuts, Skipped, Fallbacks, EarlyReal;
     long shownId = -1; // the newest real frame already on screen
     public int Int17, Int33, Int50, IntLong; // real frame spacing counts since the last stats log line
+    // holds past the newest real frame, for the stats log: how far after it (ms) and whether the source looked steady
+    public double HoldMin = double.MaxValue, HoldMax, HoldSum; public int HoldN, HoldSteady;
+    void HoldNote(double after, bool steady) { HoldN++; HoldSum += after; HoldMin = Math.Min(HoldMin, after); HoldMax = Math.Max(HoldMax, after); if (steady) HoldSteady++; }
+    public string TakeHoldNote() { string r = HoldN == 0 ? "" : $"  holds after real {HoldMin:F1}..{HoldMax:F1} ms (avg {HoldSum / HoldN:F1}, steady {HoldSteady}/{HoldN})"; HoldN = HoldSteady = 0; HoldSum = HoldMax = 0; HoldMin = double.MaxValue; return r; }
     public string FallbackNote = "";
     // test mode score: last 10 s and the whole run
     double sGen, sRep, sMin = double.MaxValue, aGen, aRep; int sN, aN, sLate;
@@ -213,7 +217,7 @@ sealed class FgScheduler
                 // a third of a slot): show that real frame there if it is not on screen yet, instead of holding the previous picture
                 // (live: ~6 holds a second at 120 fps with a steady 30 fps game). Only after a steady 33 ms step; a hitch holds.
                 if (at - a.T < p * 0.3 && a.Id != shownId && steady) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; EarlyReal++; Advance(); continue; }
-                Holds++; pres.Gap(); Advance(); continue;
+                Holds++; HoldNote(at - a.T, steady); pres.Gap(); Advance(); continue;
             }
             var b = frames[k + 1];
             if (b.Cut || k + 1 != frames.Count - 1) { if (b.Cut) Holds++; else Skipped++; pres.Gap(); Advance(); continue; }
@@ -248,7 +252,8 @@ sealed class FgScheduler
     bool Steady(int k)
     {
         if (k < 3) return false;
-        for (int i = k; i > k - 3; i--) if (Math.Abs(frames[i].T - frames[i - 1].T - Source) >= 4) return false;
+        // 8 ms: the arrival times carry up to ~6 ms of jitter live (the capture thread is busy making in-between frames)
+        for (int i = k; i > k - 3; i--) if (Math.Abs(frames[i].T - frames[i - 1].T - Source) >= 8) return false;
         return true;
     }
 
