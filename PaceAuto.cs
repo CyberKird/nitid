@@ -8,7 +8,7 @@ sealed class PaceAuto
     public const int Auto = 0, On = 1, Off = 2;
     public static readonly string[] Names = ["auto", "on", "off"];
     bool composed;
-    double seen = double.NaN;
+    double seen = double.NaN, pendingSince = double.NaN, lastSwitch = double.NegativeInfinity;
     public bool Composed => composed;
     public double Latency => seen;
 
@@ -17,11 +17,24 @@ sealed class PaceAuto
     {
         if (!double.IsNaN(latency))
         {
-            bool first = double.IsNaN(seen), was = composed;
+            // Live the median moved between ~1.8 (direct) and ~5.8 ms within a second, and each switch restarts the frame grid
+            // (felt as lag). So: wide band (direct under 3.5, composed over 6.5), the new state must hold 2 s, at most one switch
+            // every 5 s.
+            bool first = double.IsNaN(seen);
             seen = latency;
-            if (latency > 5) composed = true;
-            else if (latency < 3) composed = false;
-            if (first || was != composed) Log($"{(composed ? "composed" : "direct")}, {latency:F1} ms to screen, mode {Names[Math.Clamp(mode, 0, 2)]}");
+            double now = Pacer.Now;
+            bool want = latency > 6.5 ? true : latency < 3.5 ? false : composed;
+            if (first) { composed = want; lastSwitch = now; Log($"{(composed ? "composed" : "direct")}, {latency:F1} ms to screen, mode {Names[Math.Clamp(mode, 0, 2)]}"); }
+            else if (want == composed) pendingSince = double.NaN;
+            else
+            {
+                if (double.IsNaN(pendingSince)) pendingSince = now;
+                if (now - pendingSince >= 2000 && now - lastSwitch >= 5000)
+                {
+                    composed = want; lastSwitch = now; pendingSince = double.NaN;
+                    Log($"{(composed ? "composed" : "direct")}, {latency:F1} ms to screen, mode {Names[Math.Clamp(mode, 0, 2)]}");
+                }
+            }
         }
         return mode == On || (mode == Auto && composed);
     }
