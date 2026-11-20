@@ -224,6 +224,7 @@ sealed class PreviewForm : Form
             Item($"Frame generation output: {cfg.OutputRate} fps", false, CycleRate, "O"),
             Item("Frame generation test mode (score)", cfg.FgTest, ToggleTest, "P"),
             Item("Pace to the monitor: " + PaceAuto.Names[Math.Clamp(cfg.PaceMode, 0, 2)], false, CyclePace, "K"),
+            Item("Frame generation quality: " + (cfg.FgBestQuality ? "best" : "fast"), cfg.FgBestQuality, () => { cfg.FgBestQuality = !cfg.FgBestQuality; Apply(false, false); }),
             Item("Steady HUD (frame generation)", cfg.SteadyHud, () => { cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); }, "H"),
             Item(Adapters.Current?.Vendor == GpuVendor.Amd ? "Exclusive fullscreen (AMD AFMF)" : $"Exclusive fullscreen (only AMD AFMF needs it; {Adapters.Current?.VendorName})", cfg.Exclusive,() => { cfg.Exclusive = !cfg.Exclusive; Apply(false, false); }, "E"),
             Item("Show stats", cfg.Stats, () => { cfg.Stats = !cfg.Stats; Apply(false, false); }, "I"),
@@ -423,6 +424,7 @@ sealed class PreviewForm : Form
                 var sch = live.Scheduler;
                 bool auto = cfg.Auto && !cfg.FgTest;
                 live.Steady = cfg.SteadyHud;
+                live.ReuseFlow = !cfg.FgBestQuality;
                 sch.Rate = auto ? 120 : Settings.ValidRate(cfg.OutputRate); // Auto: up to 120, the fallback finds what fits
                 sch.TestMode = cfg.FgTest;
                 sch.Auto = auto;

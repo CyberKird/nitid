@@ -66,7 +66,7 @@ sealed class FgLive : IFgHost, IDisposable
         // Reuse: one model run per real pair (at 1/2), the other moments retimed in the warp shader. At 120 fps that is one run
         // instead of three per 33 ms; measured live, three runs left ~5 of 120 slots a second unfilled (judder).
         bool fresh = !ReuseFlow || ranPair != fg.Pair;
-        if (fresh) { fg.Run(ReuseFlow ? 0.5f : t); ranPair = fg.Pair; } // the model's own D3D12 queue: no renderer context needed
+        if (fresh) { fg.Run(ReuseFlow ? 0.5f : t); ranPair = ReuseFlow ? fg.Pair : -1; } // the model's own D3D12 queue: no renderer context needed
         ulong m;
         lock (r.Gate)
         {

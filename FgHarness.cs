@@ -50,7 +50,7 @@ static partial class FgHarness
     }
 
     // A capture of `seconds` at 60 Hz: ticksPer(i) = how many capture ticks game frame i stays on screen (2 = steady 30 fps)
-    record Scenario(string Name, int Rate, double GenMs, Func<int, int> TicksPer, bool Test = false, double Seconds = 4, bool Auto = false, Func<double, double>? GenAt = null);
+    record Scenario(string Name, int Rate, double GenMs, Func<int, int> TicksPer, bool Test = false, double Seconds = 4, bool Auto = false, Func<double, double>? GenAt = null, double ArrJitMs = 0);
 
     static int Sched(string? only)
     {
@@ -60,6 +60,7 @@ static partial class FgHarness
             new("steady 30 fps, 60 out", 60, 5, _ => 2),
             new("steady 30 fps, 90 out", 90, 5, _ => 2),
             new("steady 30 fps, 120 out", 120, 5, _ => 2),
+            new("steady 30 fps, 120 out, arrival jitter 0..6 ms (live clock)", 120, 5, _ => 2, Seconds: 6, ArrJitMs: 6),
             new("hitches A A A B every 7th frame, 120 out", 120, 5, i => i % 7 == 6 ? 3 : 2),
             new("base PS5 under 30 (random 2/3 ticks), 90 out", 90, 5, _ => rnd.NextDouble() < 0.25 ? 3 : 2),
             new("too slow for 120 (11 ms per frame): fallback", 120, 11, _ => 2, Seconds: 6),
@@ -99,12 +100,14 @@ static partial class FgHarness
             left--;
             sim.Content = content;
             if (sc.GenAt != null) sim.GenMs = sc.GenAt((cap - t0) / 1000);
-            sch.OnSample(cap, changed);
+            sch.OnSample(cap + jr.NextDouble() * sc.ArrJitMs, changed);
             rates.Add(sch.ActiveRate);
             if (trace.Count == 0 || trace[^1].rate != sch.ActiveRate || trace[^1].pass != sch.PassThrough) trace.Add(((cap - t0) / 1000, sch.ActiveRate, sch.PassThrough));
             fallbacks = sch.Fallbacks;
         }
         Pacer.WaitUntil(Pacer.Now + 80);
+        var st = sch.TakeStats();
+        Console.WriteLine($"  holds {st.holds}, early real {sch.EarlyReal}, skipped {st.skipped}, late {st.late}{sch.TakeHoldNote()}");
         var ps = pres.TakeStats();
         pres.Dispose();
 
@@ -136,7 +139,7 @@ static partial class FgHarness
             double spread = off[(int)(off.Count * 0.98)] - off[(int)(off.Count * 0.02)];
             Console.WriteLine($"  display - content offset p2..p98 spread {spread:F2} ms (constant = motion keeps its speed)");
             // steady content lands exactly on slots; after a hitch a real frame may be shown up to 0.15 P off its moment
-            double lim = sc.Name.StartsWith("hitches") || sc.Name.StartsWith("base PS5") || sc.Name.Contains("45 fps") ? 2 * 0.15 * 1000.0 / sch.ActiveRate + 1 : 1.5;
+            double lim = sc.Name.StartsWith("hitches") || sc.Name.StartsWith("base PS5") || sc.Name.Contains("45 fps") ? 2 * 0.15 * 1000.0 / sch.ActiveRate + 1 : sc.ArrJitMs > 0 ? 2.5 : 1.5; // 0..6 ms arrival noise: the smoothed clock leaves ~2 ms
             Check(spread < lim, $"time-correct steps (offset spread < {lim:F1} ms)");
         }
         var steady = s.Where(x => x.at > t0 + 1200).ToList();
@@ -156,7 +159,7 @@ static partial class FgHarness
         }
         if (sc.Name.StartsWith("hitches") || sc.Name.StartsWith("base PS5"))
         {
-            Check(jit.p99 < 1.0, $"presents that happen stay on the grid (p99 {jit.p99:F3})");
+            Check(jit.p99 < 1.5, $"presents that happen stay on the grid (p99 {jit.p99:F3}; a steady source may wait 1 ms by design)");
             Check(gaps.All(g => Math.Abs(g - Math.Round(g / p) * p) < Math.Max(0.12 * p, 2.1)), "gaps are whole slots (holds; a present may be up to 2 ms late by design)");
             var odd = sim.ts.Where(t => Math.Abs(t * (sc.Rate / 30) - Math.Round(t * (sc.Rate / 30))) > 0.05).Count();
             Console.WriteLine($"  timesteps not on 1/{sc.Rate / 30} (from the real gap of a hitch): {odd} of {sim.ts.Count}");

@@ -73,6 +73,8 @@ sealed class FgScheduler
     // stats since the last TakeStats
     public int Generated, Late, Holds, Cuts, Skipped, Fallbacks, EarlyReal;
     long shownId = -1; // the newest real frame already on screen
+    double pll = double.NaN; // smoothed sample clock (OnSample)
+    readonly Queue<double> realGaps = new();
     public int Int17, Int33, Int50, IntLong; // real frame spacing counts since the last stats log line
     // holds past the newest real frame, for the stats log: how far after it (ms) and whether the source looked steady
     public double HoldMin = double.MaxValue, HoldMax, HoldSum; public int HoldN, HoldSteady;
@@ -87,6 +89,7 @@ sealed class FgScheduler
     public void Reset()
     {
         frames.Clear(); nextSlot = double.NaN; phaseErr = 0; newRun = 0; recent.Clear(); passThrough = false; truthT = double.NaN;
+        pll = double.NaN; realGaps.Clear();
         window.Clear(); windowNew = 0;
         active = Auto ? 60 : 0; // Auto climbs from 60 once the cost is known
         if (Auto) cooldownUntil = Pacer.Now + 2000;
@@ -96,6 +99,13 @@ sealed class FgScheduler
     // One captured sample. arrival = capture time in Pacer ms (driver timestamp mapped to QPC), changed = differs from the last one
     public void OnSample(double arrival, bool changed)
     {
+        // The card delivers a sample every tick; the measured arrival carries one-sided delay noise (USB, this thread busy
+        // making in-between frames: up to ~6 ms live). Follow the tick grid instead: drop quickly toward an earlier arrival,
+        // drift slowly toward a later one, restart after a missing sample. Offline, 0..6 ms of noise gave 14 holds a second
+        // and wobbling timesteps without this.
+        if (double.IsNaN(pll) || Math.Abs(arrival - (pll + tick)) > tick * 0.5) pll = arrival;
+        else { double pred = pll + tick, e = arrival - pred; pll = pred + (e < 0 ? e * 0.5 : e * 0.03); }
+        arrival = pll;
         if (!double.IsNaN(lastSample))
         {
             double dt = arrival - lastSample;
@@ -142,6 +152,7 @@ sealed class FgScheduler
                 // real frame spacing, for the stats log: 33 ms = steady 30 fps, 50 = one dropped frame on the console, 67+ = more
                 double gapMs = arrival - frames[^1].T;
                 if (gapMs < 25) Int17++; else if (gapMs < 42) Int33++; else if (gapMs < 58) Int50++; else IntLong++;
+                realGaps.Enqueue(gapMs); while (realGaps.Count > 3) realGaps.Dequeue();
             }
             frames.Add(new Real(nextId++, arrival, host.CurReal, cut));
             if (frames.Count > Ring) frames.RemoveAt(0);
@@ -210,9 +221,9 @@ sealed class FgScheduler
                 // frame a little late, which is far less visible than repeating the previous picture), else hold.
                 // Live a strict "by the slot" left ~7 holds a second at 120 fps with a perfectly steady 30 fps game.
                 // Steady 30 fps (the last real step was ~33 ms, as the stats log showed live for the whole game): the grid
-                // wanders a few ms with the USB arrival jitter, so wait up to half a slot. Uneven sources keep the strict rule.
+                // wanders a little (the sample clock is smoothed in OnSample), so wait 1 ms more. Uneven sources keep the strict rule.
                 bool steady = Steady(k);
-                if (lastSample + tick - Margin + Lag <= s + (steady ? p * 0.5 : 0)) return;
+                if (lastSample + tick - Margin + Lag <= s + (steady ? 1.0 : 0)) return;
                 // The grid drifts a little against the real frames, so a slot can land just after the newest one (within
                 // a third of a slot): show that real frame there if it is not on screen yet, instead of holding the previous picture
                 // (live: ~6 holds a second at 120 fps with a steady 30 fps game). Only after a steady 33 ms step; a hitch holds.
@@ -249,11 +260,11 @@ sealed class FgScheduler
     }
 
     // The last three real steps up to frame k were all ~33 ms (a steady 30 fps game, not a random 2/3 tick pattern)
+    // (from realGaps: the frame list only holds Ring = 3 frames, so it cannot show three steps)
     bool Steady(int k)
     {
-        if (k < 3) return false;
-        // 8 ms: the arrival times carry up to ~6 ms of jitter live (the capture thread is busy making in-between frames)
-        for (int i = k; i > k - 3; i--) if (Math.Abs(frames[i].T - frames[i - 1].T - Source) >= 8) return false;
+        if (realGaps.Count < 3) return false;
+        foreach (var g in realGaps) if (Math.Abs(g - Source) >= 8) return false;
         return true;
     }
 
