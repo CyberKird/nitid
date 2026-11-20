@@ -242,8 +242,8 @@ sealed class PreviewForm : Form
         UpdateHud();
     }
     // Exclusive fullscreen is dropped whenever the window loses focus (menus, settings, Alt+Tab) and restored on return
-    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); renderer.Exclusive = false; }
-    protected override void OnActivated(EventArgs e) { base.OnActivated(e); renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen; }
+    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); if (renderer != null) renderer.Exclusive = false; }
+    protected override void OnActivated(EventArgs e) { base.OnActivated(e); if (renderer != null) renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen; } // also fires before the renderer exists (Always on top activates the window early)
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
