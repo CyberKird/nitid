@@ -38,6 +38,8 @@ static class Program
             return;
         }
         if (args.Length >= 2 && args[0] == "--audiotest") { AudioTest.Run(args[1]); return; }
+        for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--gpu") Adapters.Wanted = args[i + 1];
+        if (args.Length >= 1 && args[0] == "--gpucheck") { Environment.ExitCode = FgHarness.GpuCheck(args.Contains("--nobox")); return; }
         if (args.Length >= 1 && args[0].StartsWith("--fg")) { Environment.ExitCode = FgHarness.Run(args); return; }
         Application.Run(new PreviewForm(args));
     }
@@ -80,6 +82,7 @@ sealed class PreviewForm : Form
         {
             if (args[i] == "--device" && i + 1 < args.Length) cfg.Device = args[++i];
             else if (args[i] == "--monitor" && i + 1 < args.Length) cfg.Monitor = int.TryParse(args[++i], out int n) ? @"\\.\DISPLAY" + n : args[i];
+            else if (args[i] == "--gpu" && i + 1 < args.Length) i++; // read in Main (Adapters.Wanted)
             else if (args[i] == "--stats") cfg.Stats = true;
             else if (args[i] == "--ls") cfg.Fullscreen = false;
         }
@@ -203,6 +206,7 @@ sealed class PreviewForm : Form
     {
         menu.Items.Clear();
         menu.Items.AddRange([
+            new ToolStripMenuItem("GPU: " + Adapters.Current?.Label) { Enabled = false },
             Item("Settings...", false, OpenSettings, "F2"),
             new ToolStripSeparator(),
             Item("Fullscreen (borderless)", cfg.Fullscreen, () => { cfg.Fullscreen = true; Apply(false, true); }, "F"),
@@ -221,7 +225,7 @@ sealed class PreviewForm : Form
             Item("Frame generation test mode (score)", cfg.FgTest, ToggleTest, "P"),
             Item("Pace to the monitor: " + PaceAuto.Names[Math.Clamp(cfg.PaceMode, 0, 2)], false, CyclePace, "K"),
             Item("Steady HUD (frame generation)", cfg.SteadyHud, () => { cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); }, "H"),
-            Item("Exclusive fullscreen (AMD AFMF)", cfg.Exclusive, () => { cfg.Exclusive = !cfg.Exclusive; Apply(false, false); }, "E"),
+            Item(Adapters.Current?.Vendor == GpuVendor.Amd ? "Exclusive fullscreen (AMD AFMF)" : $"Exclusive fullscreen (only AMD AFMF needs it; {Adapters.Current?.VendorName})", cfg.Exclusive,() => { cfg.Exclusive = !cfg.Exclusive; Apply(false, false); }, "E"),
             Item("Show stats", cfg.Stats, () => { cfg.Stats = !cfg.Stats; Apply(false, false); }, "I"),
             Item("Always on top", cfg.TopMost, () => { cfg.TopMost = !cfg.TopMost; Apply(false, false); }, "T"),
             new ToolStripSeparator(),
@@ -325,6 +329,11 @@ sealed class PreviewForm : Form
             var names = found.Select(d => d.GetString(CaptureDeviceAttributeKeys.FriendlyName) ?? "").ToArray();
             devices = names;
             int idx = Array.FindIndex(names, n => n.Contains(cfg.Device, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0 && CaptureCards.Guess(names) is var g and >= 0)
+            {
+                // the saved name matches nothing (a new PC, or another card than the HD60 S): take the one that looks like a capture card, and keep it
+                idx = g; cfg.Device = names[g]; cfg.Save();
+            }
             if (idx < 0)
                 throw new InvalidOperationException($"No capture device matching '{cfg.Device}'.\nAvailable: {(names.Length == 0 ? "none" : string.Join(", ", names))}\n"
                     + "If the Elgato is plugged in, check Device Manager (it needs the Elgato driver) and try a USB 3 port.\nF2 = settings.");
@@ -401,8 +410,8 @@ sealed class PreviewForm : Form
                 if (wantFg && fg == null && !fgFailed)
                 {
                     SetStatus("Loading frame generation...");
-                    try { fg = new FrameGen(renderer.AdapterIndex()); fgNote = "RIFE 4.22 lite"; live = new FgLive(renderer, fg, TestLog); }
-                    catch (Exception ex) { fgFailed = true; fgNote = "frame generation failed: " + ex.Message.Split((char)10)[0]; }
+                    try { fg = new FrameGen(renderer.AdapterIndex()); fgNote = "RIFE 4.22 lite on " + Adapters.Current?.Label; live = new FgLive(renderer, fg, TestLog); }
+                    catch (Exception ex) { fgFailed = true; fgNote = $"frame generation failed on {Adapters.Current?.Name} (update the graphics driver; run ElgatoPreview.exe --gpucheck): " + ex.Message.Split((char)10)[0]; }
                     SetStatus("");
                 }
                 if (!wantFg || live == null)

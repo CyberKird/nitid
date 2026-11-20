@@ -81,9 +81,8 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
     public Renderer(IntPtr hwnd, int w, int h)
     {
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory6>();
-        // RX 6800 XT, not the Meta/Parsec virtual adapters
-        factory.EnumAdapterByGpuPreference(0, GpuPreference.HighPerformance, out IDXGIAdapter1? adapter).CheckError();
-        using (adapter)
+        // the real graphics card (any maker), not a software or virtual adapter (Meta, Parsec): see Adapters
+        using (var adapter = Adapters.Open(factory))
         {
             D3D11.D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.BgraSupport,
                 new[] { FeatureLevel.Level_11_1, FeatureLevel.Level_11_0 }, out dev!, out ctx!).CheckError();

@@ -68,6 +68,22 @@ sealed class Settings
 
 record Fmt(string Key, string Label);
 
+// Which of the video devices is a capture card (the saved name is "HD60" for the HD60 S; a Cam Link or any other card
+// would never match it). Names are tried in this order; a device with none of these words (a webcam) is never taken.
+static class CaptureCards
+{
+    static readonly string[] Words = ["cam link", "hd60", "game capture", "live gamer", "capture", "hdmi", "usb3", "usb 3", "video grabber", "avermedia", "magewell"];
+    public static int Guess(string[] names)
+    {
+        foreach (var w in Words)
+        {
+            int i = Array.FindIndex(names, n => n.Contains(w, StringComparison.OrdinalIgnoreCase));
+            if (i >= 0) return i;
+        }
+        return -1;
+    }
+}
+
 // Click-through status/stats overlay owned by the preview window
 sealed class Hud : Form
 {
@@ -154,7 +170,7 @@ sealed class SettingsForm : Form
         ckAuto = Check(t, "Auto (A): frame generation and output rate picked from what is on screen", cfg.Auto, v => cfg.SetAuto(v), false, false);
         ckFg = Check(t, "Frame generation for 30 fps games (RIFE, G)", cfg.FrameGen, v => { cfg.FrameGen = v; cfg.Auto = false; }, false, false);
         ckTest = Check(t, "Frame generation test mode (P): a 60 fps source shown as 30 + generated frames, with a score", cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }, false, false);
-        Check(t, "Exclusive fullscreen (for AMD Fluid Motion Frames, off by default)", cfg.Exclusive, v => cfg.Exclusive = v, false, false);
+        Check(t, Adapters.Current?.Vendor == GpuVendor.Amd ? "Exclusive fullscreen (for AMD Fluid Motion Frames, off by default)" : $"Exclusive fullscreen (only AMD Fluid Motion Frames needs it; leave off on {Adapters.Current?.VendorName})", cfg.Exclusive, v => cfg.Exclusive = v, false, false);
         Check(t, "VSync (off = lowest latency, may tear)", cfg.Vsync, v => cfg.Vsync = v, false, false);
         Check(t, "Show stats overlay", cfg.Stats, v => cfg.Stats = v, false, false);
         Check(t, "Always on top", cfg.TopMost, v => cfg.TopMost = v, false, true);
