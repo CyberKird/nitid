@@ -76,7 +76,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
     volatile bool wantFs;
     bool isFs;
     public bool Exclusive { set => wantFs = value; }
-    public volatile int Scaler; // 0 = bicubic, 1 = pixel-exact, 2 = bilinear, 3 = AMD FSR 1 (RendererFsr.cs)
+    public volatile int Scaler; // 0 = bicubic, 1 = pixel-exact, 2 = bilinear, 3 = AMD FSR 1 (RendererFsr.cs), 4 = learned 2x (RendererCnn.cs)
 
     public Renderer(IntPtr hwnd, int w, int h)
     {
@@ -193,17 +193,18 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
     }
 
-    // The uploaded frame scaled into target (tw x th), letterboxed. FSR needs RGB first: convert into rgbCur, then EASU + RCAS.
+    // The uploaded frame scaled into target (tw x th), letterboxed. FSR and the learned scaler need RGB first: convert into rgbCur.
     void DirectBlit(ID3D11RenderTargetView target, int tw, int th, int fw, int fh, bool yuy2, int mode)
     {
         float s = Math.Min((float)tw / fw, (float)th / fh);
         int dw = (int)(fw * s), dh = (int)(fh * s);
         if (dw != tw || dh != th) ctx.ClearRenderTargetView(target, new Vortice.Mathematics.Color4(0f, 0f, 0f, 1f));
-        if (mode == 3)
+        if (mode >= 3)
         {
             FgResources(fw, fh);
             ToRgb(fw, fh, yuy2);
-            Fsr(target, (tw - dw) / 2, (th - dh) / 2, dw, dh, srvCur!);
+            if (mode == 4) Cnn(target, (tw - dw) / 2, (th - dh) / 2, dw, dh, srvCur!);
+            else Fsr(target, (tw - dw) / 2, (th - dh) / 2, dw, dh, srvCur!);
             return;
         }
         ctx.OMSetRenderTargets(target);
@@ -429,6 +430,7 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
     void RgbBlit(ID3D11RenderTargetView target, int x, int y, int w, int h, ID3D11ShaderResourceView src, int mode)
     {
         if (mode == 3) Fsr(target, x, y, w, h, src);
+        else if (mode == 4) Cnn(target, x, y, w, h, src);
         else Pass(target, x, y, w, h, mode switch { 1 => psScPoint!, 2 => psScLinear!, _ => psScCubic! }, src);
     }
 
