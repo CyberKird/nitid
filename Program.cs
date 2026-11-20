@@ -258,6 +258,7 @@ sealed class PreviewForm : Form
         {
             case Keys.Escape: Close(); return true;
             case Keys.F2: OpenSettings(); return true;
+            case Keys.F9: ClipGrab.Save(); return true;
             case Keys.F: case Keys.F11: case Keys.Alt | Keys.Enter: cfg.Fullscreen = true; Apply(false, true); return true;
             case Keys.L: cfg.Fullscreen = false; Apply(false, true); return true;
             case Keys.V: cfg.Vsync = !cfg.Vsync; Apply(false, false); return true;
@@ -287,7 +288,6 @@ sealed class PreviewForm : Form
         base.OnFormClosing(e);
         Environment.Exit(0);
     }
-
     // Video delay: capture arrival -> Present returned, averaged over the frames that show new content (~0.7 s). The audio
     // bridge follows it so the sound waits for the picture. Written by the capture thread only.
     volatile float videoDelay = -1;
@@ -298,7 +298,6 @@ sealed class PreviewForm : Form
         float ms = (float)delayMs;
         videoDelay = videoDelay < 0 ? ms : videoDelay + (ms - videoDelay) * 0.05f;
     }
-
     // Capture thread: ReadSample -> upload -> draw -> present, no queue, always the newest frame
     void CaptureLoop()
     {
@@ -436,6 +435,7 @@ sealed class PreviewForm : Form
                 if (!fgOn || testOn != cfg.FgTest || autoOn != auto) { sch.Reset(); fgOn = true; testOn = cfg.FgTest; autoOn = auto; }
                 live.SetSample(p, pitch, fw, fh, yuy2);
                 bool isNew = IsNew(cur);
+                if (isNew) ClipGrab.Add(cur); // F9 saves the last second of real frames
                 sch.OnSample(arrival, isNew);
                 if (sch.PassThrough) { if (isNew) { shown++; Presented(Pacer.Now - arrival); } }
                 else if (isNew) Presented(sch.Delay + 0.5); // real frames reach the screen D after capture (+ draw and flip)
