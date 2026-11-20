@@ -41,7 +41,7 @@ static class Program
         for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--gpu") Adapters.Wanted = args[i + 1];
         if (args.Length >= 1 && args[0] == "--gpucheck") { Environment.ExitCode = FgHarness.GpuCheck(args.Contains("--nobox")); return; }
         if (args.Length >= 1 && args[0].StartsWith("--fg")) { Environment.ExitCode = FgHarness.Run(args); return; }
-        Application.Run(new PreviewForm(args));
+        if (SingleInstance.Claim()) Application.Run(new PreviewForm(args)); // self-tests above run alongside; a second preview only brings the first to the front
     }
 
     public static void BoostThread()
