@@ -337,7 +337,7 @@ sealed class PreviewForm : Form
             if (idx < 0)
                 throw new InvalidOperationException($"No capture device matching '{cfg.Device}'.\nAvailable: {(names.Length == 0 ? "none" : string.Join(", ", names))}\n"
                     + "If the Elgato is plugged in, check Device Manager (it needs the Elgato driver) and try a USB 3 port.\nF2 = settings.");
-            source = found[idx].ActivateObject<IMFMediaSource>();
+            source = found[idx].ActivateObject<IMFMediaSource>(); CaptureWatchdog.Opened(source); // reopens the device if no sample comes for 3 s
         }
         finally { foreach (var d in found) d.Dispose(); }
 
@@ -442,7 +442,7 @@ sealed class PreviewForm : Form
             }
             while (running && !restart)
             {
-                using var sample = reader.ReadSample(Video, 0, out _, out var flags, out _);
+                using var sample = reader.ReadSample(Video, 0, out _, out var flags, out _); CaptureWatchdog.Sample();
                 if ((flags & (SourceReaderFlag.EndOfStream | SourceReaderFlag.Error)) != 0) throw new InvalidOperationException("Device lost, reconnecting...");
                 if (sample == null) continue;
                 long t0 = Stopwatch.GetTimestamp();
