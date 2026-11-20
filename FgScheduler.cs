@@ -73,6 +73,7 @@ sealed class FgScheduler
     // stats since the last TakeStats
     public int Generated, Late, Holds, Cuts, Skipped, Fallbacks, EarlyReal;
     long shownId = -1; // the newest real frame already on screen
+    public int Int17, Int33, Int50, IntLong; // real frame spacing counts since the last stats log line
     public string FallbackNote = "";
     // test mode score: last 10 s and the whole run
     double sGen, sRep, sMin = double.MaxValue, aGen, aRep; int sN, aN, sLate;
@@ -132,6 +133,12 @@ sealed class FgScheduler
             host.Upload();
             bool cut = frames.Count > 0 && host.IsCut();
             if (cut) Cuts++;
+            if (frames.Count > 0)
+            {
+                // real frame spacing, for the stats log: 33 ms = steady 30 fps, 50 = one dropped frame on the console, 67+ = more
+                double gapMs = arrival - frames[^1].T;
+                if (gapMs < 25) Int17++; else if (gapMs < 42) Int33++; else if (gapMs < 58) Int50++; else IntLong++;
+            }
             frames.Add(new Real(nextId++, arrival, host.CurReal, cut));
             if (frames.Count > Ring) frames.RemoveAt(0);
             upCost.Add(Pacer.Now - arrival);
