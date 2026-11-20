@@ -67,14 +67,21 @@ static class DisplayMode
             var cur = Get(device, CurrentMode);
             // already there and either ours or the user's own setting: nothing to do (a mode left by a closing copy is not ours,
             // so it is set again below and stays after that copy's exit)
-            if (cur.dmDisplayFrequency == best && (changed == device || saved.dmDisplayFrequency == best)) { matched = true; return; }
+            if (cur.dmDisplayFrequency == best && (changed == device || saved.dmDisplayFrequency == best)) { matched = true; if (changed == null) Note = ""; return; }
             var dm = saved; dm.dmDisplayFrequency = best; dm.dmFields |= FieldsFreq;
             int r = ChangeDisplaySettingsExW(device, ref dm, IntPtr.Zero, CdsFullscreen, IntPtr.Zero);
             if (r == 0) { changed = device; matched = true; Note = $"monitor at {best} Hz while playing (back to {saved.dmDisplayFrequency} on exit)"; }
             else Note = $"could not set {best} Hz (code {r})";
         }
         catch (Exception e) { Note = "refresh match failed: " + e.Message; }
+        finally { Log(k); }
     }
+    static void Log(string k)
+    {
+        if (Note != logged) { logged = Note; try { File.AppendAllText(LogFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  refresh: {(Note == "" ? "as set in Windows" : Note)} ({k}){Environment.NewLine}"); } catch { } }
+    }
+    static string logged = "-";
+    static readonly string LogFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "pacing.log");
 
     static DEVMODE Get(string device, int mode)
     {
