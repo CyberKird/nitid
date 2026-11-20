@@ -198,12 +198,11 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         float s = Math.Min((float)tw / fw, (float)th / fh);
         int dw = (int)(fw * s), dh = (int)(fh * s);
         if (dw != tw || dh != th) ctx.ClearRenderTargetView(target, new Vortice.Mathematics.Color4(0f, 0f, 0f, 1f));
-        if (mode >= 3)
+        if (mode >= 3 || LookActive()) // Looks (Looks.cs) also needs the RGB frame
         {
             FgResources(fw, fh);
             ToRgb(fw, fh, yuy2);
-            if (mode == 4) Cnn(target, (tw - dw) / 2, (th - dh) / 2, dw, dh, srvCur!);
-            else Fsr(target, (tw - dw) / 2, (th - dh) / 2, dw, dh, srvCur!);
+            RgbBlit(target, (tw - dw) / 2, (th - dh) / 2, dw, dh, srvCur!, mode);
             return;
         }
         ctx.OMSetRenderTargets(target);
@@ -435,6 +434,7 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
     // Show the in-between frame (mid = true) or the current real frame, scaled to the window like the direct path
     void RgbBlit(ID3D11RenderTargetView target, int x, int y, int w, int h, ID3D11ShaderResourceView src, int mode)
     {
+        if (LookActive()) src = LookPass(src); // same look on real and generated frames, before any scaler
         if (mode == 3) Fsr(target, x, y, w, h, src);
         else if (mode == 4) Cnn(target, x, y, w, h, src);
         else Pass(target, x, y, w, h, mode switch { 1 => psScPoint!, 2 => psScLinear!, _ => psScCubic! }, src);

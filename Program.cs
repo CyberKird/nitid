@@ -4,12 +4,11 @@ using System.Text;
 using Vortice.MediaFoundation;
 
 // Elgato HD60 S low-latency preview. Right click = menu, F2 = settings. Keys: F fullscreen, L 1080p window for
-// Lossless Scaling, V vsync, S scaler (FSR 1 / AI 2x / bicubic / pixel-exact / bilinear), R FSR sharpening, I stats, T always on top,
+// Lossless Scaling, V vsync, S scaler (FSR 1 / AI 2x / bicubic / pixel-exact / bilinear), R FSR sharpening, U looks, I stats, T always on top,
 // G frame generation (RIFE), O output rate 60/90/120, P frame generation test mode (score), A auto (frame generation and rate
 // picked live), H steady HUD, Esc quit.
-// Self-tests: --fgtest <dir> <name> [nohud] (FgTest.cs), --scaletest <dir> <names> (ScaleTest.cs), --audiotest <dir> (AudioTest.cs),
-// --fgsched, --fgquality <dir>, --fgtestmode <dir> (FgHarness.cs).
-// Args: --device <name part>, --monitor <n>, --ls (start in 1080p window), --stats
+// Self-tests: --fgtest <dir> <name> [nohud] (FgTest.cs), --scaletest <dir> <names> (ScaleTest.cs), --audiotest <dir> (AudioTest.cs), --fgsched, --fgquality <dir>, --fgtestmode <dir> (FgHarness.cs), --looktest <dir> <names> [crops] (LookTest.cs).
+// Args: --device <name part>, --monitor <n>, --ls (start in 1080p window), --stats.
 static class Program
 {
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
@@ -24,6 +23,7 @@ static class Program
         timeBeginPeriod(1);
         if (args.Length >= 3 && args[0] == "--fgtest") { FgTest.Run(args[1], args[2], args.Length < 4 || args[3] != "nohud"); return; }
         if (args.Length >= 3 && args[0] == "--scaletest") { ScaleTest.Run(args[1], args[2]); return; }
+        if (args.Length >= 3 && args[0] == "--looktest") { LookTest.Run(args[1], args[2], args.Length >= 4 ? args[3] : ""); return; }
         if (args.Length >= 1 && args[0] == "--displayinfo")
         {
             using var f = Vortice.DXGI.DXGI.CreateDXGIFactory1<Vortice.DXGI.IDXGIFactory1>();
@@ -106,7 +106,7 @@ sealed class PreviewForm : Form
         DoubleClick += (_, _) => { cfg.Fullscreen = !cfg.Fullscreen; Apply(false, true); };
 
         ApplyMode();
-        renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler, Sharpness = cfg.FsrSharpness, CnnSharpen = cfg.CnnSharpen };
+        renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler, Sharpness = cfg.FsrSharpness, CnnSharpen = cfg.CnnSharpen }; Looks.Push(renderer, cfg);
         DisplayClock.Start(renderer.Output);
         RestartAudio();
         thread = new Thread(CaptureLoop) { IsBackground = true, Name = "capture" };
@@ -134,7 +134,7 @@ sealed class PreviewForm : Form
         renderer.Vsync = cfg.Vsync;
         renderer.Scaler = cfg.Scaler;
         renderer.Sharpness = cfg.FsrSharpness;
-        renderer.CnnSharpen = cfg.CnnSharpen;
+        renderer.CnnSharpen = cfg.CnnSharpen; Looks.Push(renderer, cfg);
         renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen && Form.ActiveForm == this;
         RestartAudio();
         if (relayout) ApplyMode(); else { TopMost = cfg.TopMost; UpdateHud(); }
@@ -215,6 +215,7 @@ sealed class PreviewForm : Form
             Item("VSync", cfg.Vsync, () => { cfg.Vsync = !cfg.Vsync; Apply(false, false); }, "V"),
             Item("Scaling: " + ScalerNames[cfg.Scaler], false, CycleScaler, "S"),
             Item("FSR sharpening: " + Settings.SharpnessNames[Settings.SharpnessIndex(cfg.FsrSharpness)], false, CycleSharpness, "R"),
+            Item("Looks: " + Looks.Label(cfg), cfg.Look != Looks.Off, () => { Looks.Cycle(cfg); Apply(false, false); }, "U"),
             Item("Sharpen after AI 2x", cfg.CnnSharpen, () => { cfg.CnnSharpen = !cfg.CnnSharpen; Apply(false, false); }),
             Item("Play capture audio", cfg.Audio, () => { cfg.Audio = !cfg.Audio; Apply(false, false); }),
             Item("Audio in sync with the picture", cfg.AudioSync, () => { cfg.AudioSync = !cfg.AudioSync; Apply(false, false); }),
@@ -263,6 +264,7 @@ sealed class PreviewForm : Form
             case Keys.V: cfg.Vsync = !cfg.Vsync; Apply(false, false); return true;
             case Keys.S: CycleScaler(); return true;
             case Keys.R: CycleSharpness(); return true;
+            case Keys.U: Looks.Cycle(cfg); Apply(false, false); return true;
             case Keys.D: cfg.SkipDupes = !cfg.SkipDupes; Apply(false, false); return true;
             case Keys.G: ToggleFg(); return true;
             case Keys.A: ToggleAuto(); return true;
@@ -487,7 +489,7 @@ sealed class PreviewForm : Form
                     else if (cfg.FrameGen || cfg.FgTest) fgLine = $"\nframe gen: {(fgFailed ? fgNote : fw == 1920 && fh == 1080 ? "starting" : "needs 1920x1080")}";
                     audio?.SetVideoDelay(AudioTarget());
                     string audioLine = audio is { } a ? $"audio {a.PeakDb:F0} dB   delay {a.DelayMs:F0} ms ({(cfg.AudioSync ? $"video {videoDelay:F0} ms{(cfg.AudioOffsetMs != 0 ? $" {cfg.AudioOffsetMs:+0;-0} ms" : "")}" : "sync off")})   buffer {a.CushionMs:F0} ms{(a.Underruns > 0 ? $"   underruns {a.Underruns}" : "")}" : audioNote;
-                    statsText = $"{fw}x{fh}   {(shown + gen) * 1000.0 / sw.ElapsedMilliseconds:F1} fps (capture {frames * 1000.0 / sw.ElapsedMilliseconds:F0})\nworst frame gap {worst * 1000.0 / Stopwatch.Frequency:F1} ms\napp {appSum * 1000.0 / Stopwatch.Frequency / Math.Max(1, frames):F1} ms (worst {appWorst * 1000.0 / Stopwatch.Frequency:F1})   driver age {(ages > 0 ? (ageSum / ages).ToString("F1") + " ms" : "n/a")}\nvsync {(renderer.Vsync ? "on" : "off")}   scaling {ScalerNames[cfg.Scaler]}{(cfg.Scaler == 3 || cfg.Scaler == 4 && cfg.CnnSharpen ? $" ({Settings.SharpnessNames[Settings.SharpnessIndex(cfg.FsrSharpness)]} sharpening)" : "")}\n{audioLine}{fgLine}";
+                    statsText = $"{fw}x{fh}   {(shown + gen) * 1000.0 / sw.ElapsedMilliseconds:F1} fps (capture {frames * 1000.0 / sw.ElapsedMilliseconds:F0})\nworst frame gap {worst * 1000.0 / Stopwatch.Frequency:F1} ms\napp {appSum * 1000.0 / Stopwatch.Frequency / Math.Max(1, frames):F1} ms (worst {appWorst * 1000.0 / Stopwatch.Frequency:F1})   driver age {(ages > 0 ? (ageSum / ages).ToString("F1") + " ms" : "n/a")}\nvsync {(renderer.Vsync ? "on" : "off")}   scaling {ScalerNames[cfg.Scaler]}{(cfg.Scaler == 3 || cfg.Scaler == 4 && cfg.CnnSharpen ? $" ({Settings.SharpnessNames[Settings.SharpnessIndex(cfg.FsrSharpness)]} sharpening)" : "")}   looks {Looks.Label(cfg)}\n{audioLine}{fgLine}";
                     if (cfg.Stats) BeginInvoke(UpdateHud);
                     frames = 0; shown = 0; gen = 0; worst = 0; appWorst = 0; appSum = 0; ageSum = 0; ages = 0; sw.Restart();
                 }

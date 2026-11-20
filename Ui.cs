@@ -10,6 +10,9 @@ sealed class Settings
     public int Scaler { get; set; } = 3; // 0 = bicubic, 1 = pixel-exact, 2 = bilinear, 3 = AMD FSR 1 (default), 4 = AI 2x (learned, RendererCnn.cs)
     public bool CnnSharpen { get; set; } // RCAS after the AI 2x scaler, strength = FsrSharpness
     public float FsrSharpness { get; set; } = DefaultSharpness; // RCAS stops: 0 = AMD's maximum, each stop halves it
+    public int Look { get; set; } // Looks preset (Looks.cs, U): 0 off (default, the game as captured), 1 Faithful+, 2 Deband, 3 LUT
+    public float LookAmount { get; set; } = Looks.DefaultAmount; // intensity 0..1
+    public string LookLut { get; set; } = ""; // .cube file name in a luts folder (Looks.LutDirs)
 
     // FSR sharpening presets, softest first. Mild by default (the user dislikes over-sharpened pictures).
     public const float DefaultSharpness = 1.0f;
@@ -61,6 +64,9 @@ sealed class Settings
         catch { s = new(); }
         s.OutputRate = ValidRate(s.OutputRate);
         if (s.Scaler is < 0 or > 4) s.Scaler = 3;
+        if (s.Look < 0 || s.Look >= Looks.Names.Length) s.Look = Looks.Off;
+        s.LookAmount = float.IsFinite(s.LookAmount) ? Math.Clamp(s.LookAmount, 0f, 1f) : Looks.DefaultAmount;
+        s.LookLut ??= "";
         return s;
     }
     public void Save() { try { Directory.CreateDirectory(Path.GetDirectoryName(File_)!); File.WriteAllText(File_, JsonSerializer.Serialize(this)); } catch { } }
@@ -128,7 +134,8 @@ sealed class SettingsForm : Form
     readonly Func<string[]> devices;
     readonly Func<Fmt[]> formats;
     readonly Action<bool, bool> apply; // (restart capture, relayout window)
-    readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbSharp = Combo(), cbAIn = Combo(), cbAOut = Combo(), cbRate = Combo(), cbPace = Combo();
+    readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbSharp = Combo(), cbAIn = Combo(), cbAOut = Combo(), cbRate = Combo(), cbPace = Combo(), cbLook = Combo(), cbLut = Combo();
+    readonly TrackBar tbLook = new() { BackColor = Bg, Minimum = 0, Maximum = 100, TickFrequency = 10, SmallChange = 5, LargeChange = 10, Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4) };
     CheckBox? ckFg, ckTest, ckAuto, ckCnnSharp;
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 1000 };
     string seen = "";
@@ -157,6 +164,9 @@ sealed class SettingsForm : Form
         Row(t, "Scaling", cbScale);
         Row(t, "Sharpening (FSR 1, AI 2x)", cbSharp);
         ckCnnSharp = Check(t, "Sharpen after AI 2x (strength above; off = only the detail the network adds)", cfg.CnnSharpen, v => cfg.CnnSharpen = v, false, false);
+        Row(t, "Looks (U)", cbLook);
+        Row(t, "Looks intensity", tbLook);
+        Row(t, "LUT file (.cube)", cbLut);
         Row(t, "Audio input", cbAIn);
         Row(t, "Audio output", cbAOut);
         Row(t, "Frame generation output", cbRate);
@@ -197,6 +207,14 @@ sealed class SettingsForm : Form
         cbPace.Items.AddRange(["Auto: on refreshes only when Windows composes the window (recommended)", "On: always on refreshes (144 Hz: 60/90 -> 72 fps, 120 -> 144)", "Off: exactly the chosen rate (smooth only with FreeSync)"]);
         cbPace.SelectedIndexChanged += (_, _) => { if (!loading && cbPace.SelectedIndex >= 0) { cfg.PaceMode = cbPace.SelectedIndex; apply(false, false); } };
         cbRate.SelectedIndexChanged += (_, _) => { if (!loading && cbRate.SelectedIndex >= 0) { cfg.OutputRate = Rates[cbRate.SelectedIndex]; cfg.Auto = false; apply(false, false); } };
+        cbLook.Items.AddRange(Looks.Descriptions);
+        var luts = Looks.LutFiles();
+        if (luts.Length == 0) { cbLut.Items.Add(@"(none: put .cube files in %APPDATA%\ElgatoPreview\luts)"); cbLut.Enabled = false; }
+        else cbLut.Items.AddRange(luts);
+        cbLut.SelectedIndex = Math.Max(0, Array.FindIndex(luts, n => n.Equals(cfg.LookLut, StringComparison.OrdinalIgnoreCase)));
+        cbLook.SelectedIndexChanged += (_, _) => { if (loading || cbLook.SelectedIndex < 0) return; cfg.Look = cbLook.SelectedIndex; if (cfg.Look == Looks.Lut && luts.Length > 0 && Looks.LutPath(cfg.LookLut) == null) cfg.LookLut = luts[Math.Max(0, cbLut.SelectedIndex)]; apply(false, false); };
+        tbLook.ValueChanged += (_, _) => { if (!loading) { cfg.LookAmount = tbLook.Value / 100f; apply(false, false); } };
+        cbLut.SelectedIndexChanged += (_, _) => { if (!loading && luts.Length > 0 && cbLut.SelectedIndex >= 0) { cfg.LookLut = luts[cbLut.SelectedIndex]; apply(false, false); } };
         Sync();
         var ai = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Capture); var ao = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Render);
         cbAIn.Items.AddRange(ai); cbAIn.SelectedIndex = Math.Max(0, Array.FindIndex(ai, n => n.Contains(cfg.AudioIn, StringComparison.OrdinalIgnoreCase)));
@@ -237,6 +255,8 @@ sealed class SettingsForm : Form
         if (!cbPace.DroppedDown) cbPace.SelectedIndex = Math.Clamp(cfg.PaceMode, 0, 2);
         if (ckCnnSharp != null) ckCnnSharp.Checked = cfg.CnnSharpen;
         if (!cbScale.DroppedDown) cbScale.SelectedIndex = Math.Max(0, Array.IndexOf(ScaleOrder, cfg.Scaler));
+        if (!cbLook.DroppedDown) cbLook.SelectedIndex = Math.Clamp(cfg.Look, 0, Looks.Names.Length - 1);
+        if (!tbLook.Capture) tbLook.Value = (int)Math.Round(Math.Clamp(cfg.LookAmount, 0f, 1f) * 100);
         loading = false;
     }
 
