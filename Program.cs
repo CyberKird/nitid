@@ -241,11 +241,9 @@ sealed class PreviewForm : Form
         TopMost = true; TopMost = cfg.TopMost; Activate(); // a freshly started process may not get foreground rights
         UpdateHud();
     }
-
     // Exclusive fullscreen is dropped whenever the window loses focus (menus, settings, Alt+Tab) and restored on return
     protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); renderer.Exclusive = false; }
     protected override void OnActivated(EventArgs e) { base.OnActivated(e); renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen; }
-
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
