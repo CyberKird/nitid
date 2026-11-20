@@ -37,9 +37,9 @@ sealed class Settings
     {
         Auto = on;
         if (!on) return;
-        Scaler = 3; SkipDupes = true; Vsync = false; SteadyHud = false; PaceToDisplay = true;
+        Scaler = 3; SkipDupes = true; Vsync = false; SteadyHud = false; PaceMode = PaceAuto.Auto;
     }
-    public bool PaceToDisplay { get; set; } = true; // frame generation slots on the monitor's refreshes (even on-screen time without FreeSync)
+    public int PaceMode { get; set; } // K: 0 auto (on refreshes only while Windows composes the window), 1 always on refreshes, 2 free rate
     public bool SteadyHud { get; set; } // keep pixels that did not change between real frames (H); off: RIFE alone scored better in tests
     public bool Exclusive { get; set; } // exclusive fullscreen, needed for AMD AFMF on RX 6000
     public bool Stats { get; set; }
@@ -110,8 +110,8 @@ sealed class SettingsForm : Form
     readonly Func<string[]> devices;
     readonly Func<Fmt[]> formats;
     readonly Action<bool, bool> apply; // (restart capture, relayout window)
-    readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbSharp = Combo(), cbAIn = Combo(), cbAOut = Combo(), cbRate = Combo();
-    CheckBox? ckFg, ckTest, ckAuto, ckPace;
+    readonly ComboBox cbDevice = Combo(), cbFormat = Combo(), cbMonitor = Combo(), cbMode = Combo(), cbScale = Combo(), cbSharp = Combo(), cbAIn = Combo(), cbAOut = Combo(), cbRate = Combo(), cbPace = Combo();
+    CheckBox? ckFg, ckTest, ckAuto;
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 1000 };
     string seen = "";
     bool loading;
@@ -141,6 +141,7 @@ sealed class SettingsForm : Form
         Row(t, "Audio input", cbAIn);
         Row(t, "Audio output", cbAOut);
         Row(t, "Frame generation output", cbRate);
+        Row(t, "Pace to the monitor (K)", cbPace);
         Check(t, "Play capture audio (off by default)", cfg.Audio, v => cfg.Audio = v, false, false);
         Check(t, "Keep audio in sync with the picture (delays the sound by the video delay)", cfg.AudioSync, v => cfg.AudioSync = v, false, false);
         var offset = new NumericUpDown { Minimum = -100, Maximum = 100, Increment = 5, Value = Math.Clamp(cfg.AudioOffsetMs, -100, 100), BackColor = Field, ForeColor = Color.White, Width = 90, Margin = new Padding(0, 6, 0, 6) };
@@ -150,7 +151,6 @@ sealed class SettingsForm : Form
         ckAuto = Check(t, "Auto (A): frame generation and output rate picked from what is on screen", cfg.Auto, v => cfg.SetAuto(v), false, false);
         ckFg = Check(t, "Frame generation for 30 fps games (RIFE, G)", cfg.FrameGen, v => { cfg.FrameGen = v; cfg.Auto = false; }, false, false);
         ckTest = Check(t, "Frame generation test mode (P): a 60 fps source shown as 30 + generated frames, with a score", cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }, false, false);
-        ckPace = Check(t, "Frame generation paced to the monitor (K): 60/90 -> 72 fps, 120 -> 144 fps on 144 Hz; off = exactly the rate below", cfg.PaceToDisplay, v => cfg.PaceToDisplay = v, false, false);
         Check(t, "Exclusive fullscreen (for AMD Fluid Motion Frames, off by default)", cfg.Exclusive, v => cfg.Exclusive = v, false, false);
         Check(t, "VSync (off = lowest latency, may tear)", cfg.Vsync, v => cfg.Vsync = v, false, false);
         Check(t, "Show stats overlay", cfg.Stats, v => cfg.Stats = v, false, false);
@@ -175,6 +175,8 @@ sealed class SettingsForm : Form
         cbScale.SelectedIndexChanged += (_, _) => { cfg.Scaler = order[cbScale.SelectedIndex]; apply(false, false); };
         cbSharp.SelectedIndexChanged += (_, _) => { cfg.FsrSharpness = Settings.SharpnessSteps[cbSharp.SelectedIndex]; apply(false, false); };
         cbRate.Items.AddRange(["60 fps (1 generated frame per real one, least delay)", "90 fps (2 generated frames)", "120 fps (3 generated frames, most GPU)"]);
+        cbPace.Items.AddRange(["Auto: on refreshes only when Windows composes the window (recommended)", "On: always on refreshes (144 Hz: 60/90 -> 72 fps, 120 -> 144)", "Off: exactly the chosen rate (smooth only with FreeSync)"]);
+        cbPace.SelectedIndexChanged += (_, _) => { if (!loading && cbPace.SelectedIndex >= 0) { cfg.PaceMode = cbPace.SelectedIndex; apply(false, false); } };
         cbRate.SelectedIndexChanged += (_, _) => { if (!loading && cbRate.SelectedIndex >= 0) { cfg.OutputRate = Rates[cbRate.SelectedIndex]; cfg.Auto = false; apply(false, false); } };
         Sync();
         var ai = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Capture); var ao = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Render);
@@ -213,7 +215,7 @@ sealed class SettingsForm : Form
         if (ckFg != null) ckFg.Checked = cfg.FrameGen;
         if (ckTest != null) ckTest.Checked = cfg.FgTest;
         if (ckAuto != null) ckAuto.Checked = cfg.Auto;
-        if (ckPace != null) ckPace.Checked = cfg.PaceToDisplay;
+        if (!cbPace.DroppedDown) cbPace.SelectedIndex = Math.Clamp(cfg.PaceMode, 0, 2);
         if (!cbScale.DroppedDown) cbScale.SelectedIndex = Math.Max(0, Array.IndexOf(ScaleOrder, cfg.Scaler));
         loading = false;
     }

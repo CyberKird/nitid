@@ -13,7 +13,10 @@ sealed class FgPresenter : IDisposable
     readonly Queue<Item> q = new();
     readonly int[] busy;
     readonly Thread thread;
-    readonly Dictionary<uint, double> planByCount = new();
+    readonly Dictionary<uint, double> planByCount = new(), callByCount = new();
+    // present call -> on screen, per displayed present (driver report): ~1 ms with independent flip (FreeSync works), ~9 ms
+    // when the desktop compositor takes the frame (measured with PresentMon on the user's PC). Last 60.
+    readonly double[] lat = new double[60]; int latN, latI;
     volatile bool running = true;
     long epoch;
     bool gap = true;
@@ -85,6 +88,19 @@ sealed class FgPresenter : IDisposable
 
     public int Pending { get { lock (lk) return q.Count; } }
 
+    // Median present-to-screen time of the last displayed presents, NaN until there are 20
+    public double Latency
+    {
+        get
+        {
+            lock (lk)
+            {
+                if (latN < 20) return double.NaN;
+                var a = lat.AsSpan(0, latN).ToArray(); Array.Sort(a); return a[latN / 2];
+            }
+        }
+    }
+
     // Per-second stats for the overlay: presents, late ones (> 1 ms after plan), dropped, call jitter, display jitter (driver report)
     public (int presented, int overdue, int dropped, (double p50, double p99, double max) jit, (double p50, double p99, double max)? disp) TakeStats()
     {
@@ -128,14 +144,15 @@ sealed class FgPresenter : IDisposable
                     Calls.Add(it.At, done);
                     if (count != 0)
                     {
-                        planByCount[count] = it.At;
-                        if (planByCount.Count > 64) foreach (var k in planByCount.Keys.Where(k => k + 32 < count).ToArray()) planByCount.Remove(k);
+                        planByCount[count] = it.At; callByCount[count] = done;
+                        if (planByCount.Count > 64) foreach (var k in planByCount.Keys.Where(k => k + 32 < count).ToArray()) { planByCount.Remove(k); callByCount.Remove(k); }
                     }
                     // the driver reports when present #c reached the screen: compare consecutive ones with their planned spacing
                     if (sh is { } s && s.count != lastShownCount && planByCount.TryGetValue(s.count, out double plan))
                     {
                         if (s.count != lastShownCount + 1) Display.Break();
                         Display.Add(plan, s.ms);
+                        if (callByCount.TryGetValue(s.count, out double call) && s.ms >= call - 1 && s.ms - call < 100) { lat[latI] = s.ms - call; latI = (latI + 1) % lat.Length; latN = Math.Min(latN + 1, lat.Length); }
                         lastShownCount = s.count; lastShownMs = s.ms;
                     }
                 }

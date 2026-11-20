@@ -147,6 +147,8 @@ sealed class PreviewForm : Form
     void ToggleFg() { cfg.FrameGen = !cfg.FrameGen; cfg.Auto = false; Apply(false, false); }
     void ToggleTest() { cfg.FgTest = !cfg.FgTest; cfg.Auto = false; Apply(false, false); }
     void ToggleAuto() { cfg.SetAuto(!cfg.Auto); Apply(false, false); }
+    void CyclePace() { cfg.PaceMode = (Math.Clamp(cfg.PaceMode, 0, 2) + 1) % 3; Apply(false, false); }
+    readonly PaceAuto pace = new();
 
     // Reopen the audio bridge only when its settings changed; starts off the UI thread, failure only shows in the stats
     AudioBridge? audio;
@@ -215,7 +217,7 @@ sealed class PreviewForm : Form
             Item("Auto (frame generation and rate from what is on screen)", cfg.Auto, ToggleAuto, "A"),
             Item($"Frame generation output: {cfg.OutputRate} fps", false, CycleRate, "O"),
             Item("Frame generation test mode (score)", cfg.FgTest, ToggleTest, "P"),
-            Item("Pace frame generation to the monitor (60/90 -> 72, 120 -> 144 on 144 Hz)", cfg.PaceToDisplay, () => { cfg.PaceToDisplay = !cfg.PaceToDisplay; Apply(false, false); }, "K"),
+            Item("Pace to the monitor: " + PaceAuto.Names[Math.Clamp(cfg.PaceMode, 0, 2)], false, CyclePace, "K"),
             Item("Steady HUD (frame generation)", cfg.SteadyHud, () => { cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); }, "H"),
             Item("Exclusive fullscreen (AMD AFMF)", cfg.Exclusive, () => { cfg.Exclusive = !cfg.Exclusive; Apply(false, false); }, "E"),
             Item("Show stats", cfg.Stats, () => { cfg.Stats = !cfg.Stats; Apply(false, false); }, "I"),
@@ -261,7 +263,7 @@ sealed class PreviewForm : Form
             case Keys.O: CycleRate(); return true;
             case Keys.P: ToggleTest(); return true;
             case Keys.H: cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); return true;
-            case Keys.K: cfg.PaceToDisplay = !cfg.PaceToDisplay; Apply(false, false); return true;
+            case Keys.K: CyclePace(); return true;
             case Keys.E: cfg.Exclusive = !cfg.Exclusive; Apply(false, false); return true;
             case Keys.I: cfg.Stats = !cfg.Stats; Apply(false, false); return true;
             case Keys.T: cfg.TopMost = !cfg.TopMost; Apply(false, false); return true;
@@ -410,10 +412,12 @@ sealed class PreviewForm : Form
                 var sch = live.Scheduler;
                 bool auto = cfg.Auto && !cfg.FgTest;
                 live.Steady = cfg.SteadyHud;
-                sch.Rate = auto ? (cfg.PaceToDisplay ? 90 : 120) : Settings.ValidRate(cfg.OutputRate); // locked: 90 -> 72 fps on 144 Hz; 144 fps cost ~12 ms more delay and most of the GPU // Auto: up to 120, the fallback finds what fits
+                sch.Rate = auto ? 120 : Settings.ValidRate(cfg.OutputRate); // Auto: up to 120, the fallback finds what fits
                 sch.TestMode = cfg.FgTest;
                 sch.Auto = auto;
-                sch.DisplayLock = cfg.PaceToDisplay;
+                bool lockNow = pace.Lock(cfg.PaceMode, live.Presenter.Latency);
+                sch.LockMin2 = cfg.PaceMode == PaceAuto.Auto || auto; // automatic locking never picks every refresh (144 fps measured too heavy)
+                if (lockNow != sch.DisplayLock) { sch.DisplayLock = lockNow; if (fgOn) sch.Reset(); }
                 if (!fgOn || testOn != cfg.FgTest || autoOn != auto) { sch.Reset(); fgOn = true; testOn = cfg.FgTest; autoOn = auto; }
                 live.SetSample(p, pitch, fw, fh, yuy2);
                 bool isNew = IsNew(cur);
@@ -459,6 +463,7 @@ sealed class PreviewForm : Form
                         fgLine = sch.PassThrough ? $"\nframe gen {fgNote}: content changes every frame, shown directly"
                             : $"\nframe gen {fgNote}: output {sch.OutFps:F0} fps{(sch.DisplayLock && DisplayClock.Ok ? $" on {1000 / DisplayClock.Refresh:F0} Hz refreshes" : "")}{(sch.ActiveRate != sch.Rate ? $" (fallback from {sch.Rate}: {sch.FallbackNote})" : "")}   delay {sch.Delay:F1} ms (lag {sch.Lag:F1})"
                             + $"\n  generated {g}/s   late {lt}   held {holds}   early real {Interlocked.Exchange(ref sch.EarlyReal, 0)}   cuts {cuts}   skipped {skipped}   steady HUD {(cfg.SteadyHud ? "on" : "off")}"
+                            + $"\n  {pace.Note(cfg.PaceMode)}"
                             + $"\n  pacing jitter p50 {ps.jit.p50:F2} p99 {ps.jit.p99:F2} ms ({disp})   over 1 ms {ps.overdue}   dropped {ps.dropped}   clock {clock.Source}";
                         if (sch.TestMode) fgLine += "\n  test mode: " + sch.ScoreText;
                         if (sch.Auto) fgLine = "\nAuto: " + sch.AutoNote + fgLine;
