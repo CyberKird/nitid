@@ -203,13 +203,16 @@ sealed class FgScheduler
             if (k == frames.Count - 1)
             {
                 // past the newest real frame: wait for the next one if it can still arrive in time (the presenter takes a
-                // frame a little late, 2 ms here, which is far less visible than repeating the previous picture), else hold.
+                // frame a little late, which is far less visible than repeating the previous picture), else hold.
                 // Live a strict "by the slot" left ~7 holds a second at 120 fps with a perfectly steady 30 fps game.
-                if (lastSample + tick - Margin + Lag <= s + 2.0) return;
+                // Steady 30 fps (the last real step was ~33 ms, as the stats log showed live for the whole game): the grid
+                // wanders a few ms with the USB arrival jitter, so wait up to half a slot. Uneven sources keep the strict rule.
+                bool steady = Steady(k);
+                if (lastSample + tick - Margin + Lag <= s + (steady ? p * 0.5 : 0)) return;
                 // The grid drifts a little against the real frames, so a slot can land just after the newest one (within
                 // a third of a slot): show that real frame there if it is not on screen yet, instead of holding the previous picture
-                // (live: ~6 holds a second at 120 fps with a steady 30 fps game). Further after it is a real hitch: hold.
-                if (at - a.T < p * 0.3 && a.Id != shownId) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; EarlyReal++; Advance(); continue; }
+                // (live: ~6 holds a second at 120 fps with a steady 30 fps game). Only after a steady 33 ms step; a hitch holds.
+                if (at - a.T < p * 0.3 && a.Id != shownId && steady) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; EarlyReal++; Advance(); continue; }
                 Holds++; pres.Gap(); Advance(); continue;
             }
             var b = frames[k + 1];
@@ -239,6 +242,14 @@ sealed class FgScheduler
             if (ready <= s + p / 2) pres.Enqueue(s, Ring + slot, p / 2); else { Skipped++; pres.Gap(); }
             Advance();
         }
+    }
+
+    // The last three real steps up to frame k were all ~33 ms (a steady 30 fps game, not a random 2/3 tick pattern)
+    bool Steady(int k)
+    {
+        if (k < 3) return false;
+        for (int i = k; i > k - 3; i--) if (Math.Abs(frames[i].T - frames[i - 1].T - Source) >= 4) return false;
+        return true;
     }
 
     // Timing tolerance: a few times the arrival jitter of the capture clock, 0.3..1.5 ms
