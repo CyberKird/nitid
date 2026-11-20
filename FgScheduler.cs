@@ -202,8 +202,10 @@ sealed class FgScheduler
             }
             if (k == frames.Count - 1)
             {
-                // past the newest real frame: wait for the next one if it can still arrive in time, else hold
-                if (lastSample + tick - Margin + Lag <= s) return;
+                // past the newest real frame: wait for the next one if it can still arrive in time (the presenter takes a
+                // frame a little late, 2 ms here, which is far less visible than repeating the previous picture), else hold.
+                // Live a strict "by the slot" left ~7 holds a second at 120 fps with a perfectly steady 30 fps game.
+                if (lastSample + tick - Margin + Lag <= s + 2.0) return;
                 // The grid drifts a little against the real frames, so a slot can land just after the newest one (within
                 // a third of a slot): show that real frame there if it is not on screen yet, instead of holding the previous picture
                 // (live: ~6 holds a second at 120 fps with a steady 30 fps game). Further after it is a real hitch: hold.

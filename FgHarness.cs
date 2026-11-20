@@ -157,7 +157,7 @@ static partial class FgHarness
         if (sc.Name.StartsWith("hitches") || sc.Name.StartsWith("base PS5"))
         {
             Check(jit.p99 < 1.0, $"presents that happen stay on the grid (p99 {jit.p99:F3})");
-            Check(gaps.All(g => Math.Abs(g / p - Math.Round(g / p)) < 0.12), "gaps are whole slots (holds, no off-grid presents)");
+            Check(gaps.All(g => Math.Abs(g - Math.Round(g / p) * p) < Math.Max(0.12 * p, 2.1)), "gaps are whole slots (holds; a present may be up to 2 ms late by design)");
             var odd = sim.ts.Where(t => Math.Abs(t * (sc.Rate / 30) - Math.Round(t * (sc.Rate / 30))) > 0.05).Count();
             Console.WriteLine($"  timesteps not on 1/{sc.Rate / 30} (from the real gap of a hitch): {odd} of {sim.ts.Count}");
             Check(odd > 0, "uneven gaps get their own timesteps");
