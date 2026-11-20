@@ -13,6 +13,7 @@ static partial class FgHarness
             {
                 "--fgsched" => Sched(a.Length > 1 ? a[1] : null),
                 "--fgquality" when a.Length > 1 => Quality(a[1]),
+                "--fghalo" when a.Length > 1 => Halo(a[1]),
                 "--fgtestmode" when a.Length > 1 => TestMode(a[1]),
                 _ => Usage(),
             };
