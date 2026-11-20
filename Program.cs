@@ -416,7 +416,9 @@ sealed class PreviewForm : Form
                 sch.TestMode = cfg.FgTest;
                 sch.Auto = auto;
                 bool lockNow = pace.Lock(cfg.PaceMode, live.Presenter.Latency);
-                sch.LockMin2 = cfg.PaceMode == PaceAuto.Auto || auto; // automatic locking never picks every refresh (144 fps measured too heavy)
+                // locking never uses every refresh: 144 fps was measured too heavy (late frames, ~40 ms delay; the user felt the
+                // lag every time K reached "on" with the rate at 120)
+                sch.LockMin2 = true;
                 if (lockNow != sch.DisplayLock) { sch.DisplayLock = lockNow; if (fgOn) sch.Reset(); }
                 if (!fgOn || testOn != cfg.FgTest || autoOn != auto) { sch.Reset(); fgOn = true; testOn = cfg.FgTest; autoOn = auto; }
                 live.SetSample(p, pitch, fw, fh, yuy2);
