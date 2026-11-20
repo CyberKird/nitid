@@ -185,7 +185,7 @@ sealed class PreviewForm : Form
     void UpdateHud()
     {
         if (!IsHandleCreated || !Visible) return;
-        hud.Set(status != "" ? status : cfg.Stats ? statsText : "", new Point(Left + 16, Top + 16));
+        renderer.SetOverlay(status != "" ? status : cfg.Stats ? statsText : "", DeviceDpi / 96f); // drawn in the picture: a window on top would stop FreeSync
         Text = status == "" && cfg.Stats && statsText != "" ? $"{Title} - {statsText.Split((char)10)[0]}" : Title; // also readable from the taskbar
     }
 

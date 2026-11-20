@@ -179,6 +179,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         Resize();
         ctx.OMSetRenderTargets(rtv!);
         ctx.ClearRenderTargetView(rtv!, new Vortice.Mathematics.Color4(0f, 0f, 0f, 1f));
+        DrawOverlay();
         sc.Present(1u, PresentFlags.None);
     }
 
@@ -189,6 +190,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         Resize();
         Upload(data, pitch, fh, yuy2);
         DirectBlit(rtv!, bw, bh, fw, fh, yuy2, Scaler);
+        DrawOverlay();
         sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
     }
 
@@ -456,6 +458,7 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
         int dw = (int)(rw * s), dh = (int)(rh * s);
         if (dw != bw || dh != bh) ctx.ClearRenderTargetView(rtv!, new Vortice.Mathematics.Color4(0f, 0f, 0f, 1f));
         RgbBlit(rtv!, (bw - dw) / 2, (bh - dh) / 2, dw, dh, (image < Ring ? srvRgb[image] : srvMidR[image - Ring])!, Scaler);
+        DrawOverlay();
         ctx.Flush(); // start the GPU on it now, so it is done by the time of the flip
     }
 }

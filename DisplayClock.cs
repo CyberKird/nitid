@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Vortice.DXGI;
 
 // The refresh clock of the monitor the window is on: a background thread waits for its vblanks (IDXGIOutput.WaitForVBlank)
@@ -13,6 +14,26 @@ static class DisplayClock
     static volatile string device = "";
     static double vblank = double.NaN, refresh = double.NaN;
     static readonly object gate = new();
+
+    // The monitor's set refresh rate (Windows display settings). Under FreeSync the vblank spacing follows the presents, so
+    // learning the period from vblanks gave 86-91 fps "locked" output live; only the phase comes from the vblanks.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields;
+        public int dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int mode, ref DEVMODE dm);
+    static double Nominal(string device)
+    {
+        var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
+        return EnumDisplaySettingsW(device, -1, ref dm) && dm.dmDisplayFrequency > 20 ? 1000.0 / dm.dmDisplayFrequency : double.NaN;
+    }
 
     // Starts (once) the vblank thread; output() returns the output the window is on now (checked every 2 s)
     public static void Start(Func<IDXGIOutput?> output)
@@ -53,8 +74,8 @@ static class DisplayClock
                     if (n != null)
                     {
                         string name = n.Description.DeviceName;
-                        if (o == null || name != device) { o?.Dispose(); o = n; device = name; last = double.NaN; lock (gate) { refresh = double.NaN; vblank = double.NaN; } }
-                        else n.Dispose();
+                        if (o == null || name != device) { o?.Dispose(); o = n; device = name; last = double.NaN; lock (gate) { refresh = Nominal(name); vblank = double.NaN; } }
+                        else { n.Dispose(); double nom = Nominal(name); if (!double.IsNaN(nom)) lock (gate) refresh = nom; } // the rate may change
                     }
                 }
                 if (o == null) { Thread.Sleep(200); continue; }
@@ -65,13 +86,7 @@ static class DisplayClock
                     double dt = t - last;
                     lock (gate)
                     {
-                        if (double.IsNaN(refresh)) { if (dt > 3 && dt < 50) refresh = dt; }
-                        else
-                        {
-                            // a missed vblank shows as a multiple of the period: fold it back before averaging
-                            double k = Math.Round(dt / refresh);
-                            if (k >= 1 && k <= 4 && Math.Abs(dt / k - refresh) < refresh * 0.1) refresh = refresh * 0.98 + dt / k * 0.02;
-                        }
+                        if (double.IsNaN(refresh) && dt > 3 && dt < 50) refresh = dt; // only when Windows gave no rate; else the set rate
                         vblank = t;
                     }
                 }
