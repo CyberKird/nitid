@@ -31,6 +31,7 @@ static class DisplayMode
     // flipped between grids, and each switch moved the picture's timeline (felt as rubber banding).
     public static bool Active => matched;
     static bool matched;
+    static int chosen, chosenFps; static double chosenCap;
     static System.Threading.Timer? recheck;
 
     // fps 0: put the saved mode back (if we changed it). Called on every settings change; acts only when the wish changes.
@@ -62,6 +63,9 @@ static class DisplayMode
             // known (59.94 from a PS5), the refresh that is an exact multiple of it wins, so the frame grid never slides
             // against the monitor; until then the plain multiple.
             int best = 0; double bestErr = double.MaxValue, cap = FgScheduler.CaptureHz;
+            // decided once per run: a refresh picked with the measured capture rate never changes again (each mode change
+            // blanks the screen and works the display driver; flipping 119/120 every few seconds crashed the PC live)
+            if (chosen != 0 && cap == chosenCap && chosenFps == fps) best = chosen; else
             foreach (var m in Modes(device))
             {
                 int f = m.dmDisplayFrequency;
@@ -72,6 +76,7 @@ static class DisplayMode
                 double err = cap > 20 ? Math.Abs(hz / cap - Math.Round(hz / cap)) : twin ? 1 : 0;
                 if (err < bestErr - 1e-4 || (Math.Abs(err - bestErr) <= 1e-4 && f > best)) { best = f; bestErr = err; }
             }
+            if (cap > 20 && (chosen == 0 || chosenFps != fps)) { chosen = best; chosenCap = cap; chosenFps = fps; }
             if (best == 0) { Note = $"no {fps}-multiple refresh at {saved.dmPelsWidth}x{saved.dmPelsHeight}"; return; }
             var cur = Get(device, CurrentMode);
             // already there and either ours or the user's own setting: nothing to do (a mode left by a closing copy is not ours,

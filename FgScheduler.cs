@@ -80,7 +80,7 @@ sealed class FgScheduler
     double alignShift, settleUntil; bool aligned;
     // Capture rate (samples a second, e.g. 59.94), once measured; DisplayMode picks 119.88 or 120 Hz from it
     public static double CaptureHz;
-    int tickN;
+    double capT0 = double.NaN; int capN;
     // Low lag (X): each real frame is shown as soon as it is uploaded and the slots after it are predicted forward from the
     // last pair's motion (t > 1) instead of waiting for the next real frame. Saves the whole interpolation hold (~25 ms at
     // 120 fps); the price is short artifacts where motion changes suddenly or something comes out from behind an object.
@@ -121,13 +121,16 @@ sealed class FgScheduler
         // making in-between frames: up to ~6 ms live). Follow the tick grid instead: drop quickly toward an earlier arrival,
         // drift slowly toward a later one, restart after a missing sample. Offline, 0..6 ms of noise gave 14 holds a second
         // and wobbling timesteps without this.
+        // capture rate: samples over the first 30 s of raw arrivals, measured once (the smoothed tick wandered 59.90..60.00,
+        // and DisplayMode switched the monitor between 119 and 120 Hz on every wobble, live, ending in a driver crash)
+        if (CaptureHz == 0) { if (double.IsNaN(capT0)) { capT0 = arrival; capN = 0; } else if (++capN >= 1800) CaptureHz = capN * 1000.0 / (arrival - capT0); }
         if (double.IsNaN(pll) || Math.Abs(arrival - (pll + tick)) > tick * 0.5) pll = arrival;
         else { double pred = pll + tick, e = arrival - pred; pll = pred + (e < 0 ? e * 0.5 : e * 0.03); }
         arrival = pll;
         if (!double.IsNaN(lastSample))
         {
             double dt = arrival - lastSample;
-            if (dt > 10 && dt < 25) { tick = tick * 0.95 + dt * 0.05; arrJit = arrJit * 0.95 + Math.Abs(dt - tick) * 0.05; if (++tickN > 600) CaptureHz = 1000.0 / tick; }
+            if (dt > 10 && dt < 25) { tick = tick * 0.95 + dt * 0.05; arrJit = arrJit * 0.95 + Math.Abs(dt - tick) * 0.05; }
         }
         lastSample = arrival;
         if (active != 0 && active >= Rate) active = 0; // the user lowered the rate to (or below) the fallback
