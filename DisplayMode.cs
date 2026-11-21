@@ -66,7 +66,15 @@ static class DisplayMode
             var all = Modes(device).Where(m => m.dmPelsWidth == saved.dmPelsWidth && m.dmPelsHeight == saved.dmPelsHeight).Select(m => m.dmDisplayFrequency).ToHashSet();
             foreach (int f in all) if (f % fps == 0 && f <= saved.dmDisplayFrequency && f > top) top = f;
             hasTwin = top > 0 && all.Contains(top - 1);
+            // the last run's capture rate until this run has measured its own, so a restart goes straight to the right mode
+            // (each mode change blanks the screen; a restart used to cost three: back to 144, 120, then 119.88)
             double cap = FgScheduler.CaptureHz;
+            try
+            {
+                if (cap > 20) { if (Math.Abs(cap - lastCap) > 0.005) { File.WriteAllText(CapFile, cap.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)); lastCap = cap; } }
+                else { if (lastCap == 0 && File.Exists(CapFile)) lastCap = double.Parse(File.ReadAllText(CapFile), System.Globalization.CultureInfo.InvariantCulture); cap = lastCap; }
+            }
+            catch { }
             bool ntsc = cap > 20 && Math.Abs(cap * 1.001 - Math.Round(cap * 1.001)) < Math.Abs(cap - Math.Round(cap)) && Math.Abs(cap * 1.001 - Math.Round(cap * 1.001)) < 0.02;
             int best = hasTwin && ntsc ? top - 1 : top;
             if (best == 0) { Note = $"no {fps}-multiple refresh at {saved.dmPelsWidth}x{saved.dmPelsHeight}"; return; }
@@ -87,6 +95,8 @@ static class DisplayMode
         if (Note != logged) { logged = Note; try { File.AppendAllText(LogFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  refresh: {(Note == "" ? "as set in Windows" : Note)} ({k}){Environment.NewLine}"); } catch { } }
     }
     static string logged = "-";
+    static double lastCap;
+    static readonly string CapFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "capture-hz.txt");
     static readonly string LogFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "pacing.log");
 
     static DEVMODE Get(string device, int mode)

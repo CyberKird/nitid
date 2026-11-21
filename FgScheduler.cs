@@ -78,6 +78,8 @@ sealed class FgScheduler
     // (gen 120 live): soft and odd-looking. With matched clocks the shift barely moves; it glides (at most 1.5 ms a second).
     public bool VblankAlign;
     double alignShift, settleUntil; bool aligned;
+    public double AlignShift => VblankAlign ? alignShift : 0;
+    public int Realigns;
     // Capture rate (samples a second, e.g. 59.94), once measured; DisplayMode picks 119.88 or 120 Hz from it
     public static double CaptureHz;
     double capT0 = double.NaN, capSum; int capN;
@@ -208,7 +210,7 @@ sealed class FgScheduler
         if (VblankAlign && DisplayClock.Ok)
         {
             double d = DisplayClock.Nearest(target + Lead) - Lead - target, old = alignShift; // how far from a good present moment
-            if (!aligned || double.IsNaN(nextSlot)) { alignShift = ((alignShift + d) % p + p) % p; aligned = true; }
+            if (!aligned || double.IsNaN(nextSlot)) { alignShift = ((alignShift + d) % p + p) % p; aligned = true; Realigns++; }
             else alignShift += Math.Clamp(d, -0.05, 0.05);
             if (alignShift >= p) alignShift -= p; else if (alignShift < 0) alignShift += p; // only when the clocks differ
             target += alignShift - old;
