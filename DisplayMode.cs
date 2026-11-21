@@ -51,9 +51,10 @@ static class DisplayMode
         key = k;
         int bar = k.LastIndexOf('|');
         string device = k[..bar]; int fps = int.Parse(k[(bar + 1)..]);
+        bool ok = false; // published at the end only: the 3 s re-check briefly read "not matched" mid-way and the pacing
+                         // switched grids and back every 3 s (each a jump), live
         try
         {
-            matched = false;
             if (changed != null && (fps <= 0 || changed != device)) { ChangeDisplaySettingsExW(changed, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero); Note = ""; changed = null; }
             if (fps <= 0) return;
             var saved = Get(device, RegistryMode);
@@ -81,14 +82,14 @@ static class DisplayMode
             var cur = Get(device, CurrentMode);
             // already there and either ours or the user's own setting: nothing to do (a mode left by a closing copy is not ours,
             // so it is set again below and stays after that copy's exit)
-            if (cur.dmDisplayFrequency == best && (changed == device || saved.dmDisplayFrequency == best)) { matched = true; if (changed == null) Note = ""; return; }
+            if (cur.dmDisplayFrequency == best && (changed == device || saved.dmDisplayFrequency == best)) { ok = true; if (changed == null) Note = ""; return; }
             var dm = saved; dm.dmDisplayFrequency = best; dm.dmFields |= FieldsFreq;
             int r = ChangeDisplaySettingsExW(device, ref dm, IntPtr.Zero, CdsFullscreen, IntPtr.Zero);
-            if (r == 0) { changed = device; matched = true; Note = $"monitor at {best} Hz while playing (capture {cap:F2} Hz; back to {saved.dmDisplayFrequency} on exit)"; }
+            if (r == 0) { changed = device; ok = true; Note = $"monitor at {best} Hz while playing (capture {cap:F2} Hz; back to {saved.dmDisplayFrequency} on exit)"; }
             else Note = $"could not set {best} Hz (code {r})";
         }
         catch (Exception e) { Note = "refresh match failed: " + e.Message; }
-        finally { Log(k); }
+        finally { matched = ok; Log(k); }
     }
     static void Log(string k)
     {

@@ -73,9 +73,9 @@ sealed class FgScheduler
     // slots sit on the real frames and one source interval minus a slot is enough.
     public double Delay => Extrapolate ? Lag : Locked ? Source + Lag : Source - Period + Lag + (VblankAlign ? alignShift : 0);
     // Vblank align (monitor at a refresh matched to the capture, DisplayMode): the grid stays on the real frames (1 real + 3
-    // made per 33 ms at 120 fps) and the delay is shifted by up to one slot so those slots also sit just before a refresh.
+    // made per 33 ms at 120 fps) and the delay is shifted by up to one slot, once per run, so those slots also sit just before a refresh.
     // Locked to the refreshes instead, the slots fell between real frames and all 120 frames a second were made by the model
-    // (gen 120 live): soft and odd-looking. With matched clocks the shift barely moves; it glides (at most 1.5 ms a second).
+    // (gen 120 live): soft and odd-looking. The refresh matches the capture clock, so the phase holds.
     public bool VblankAlign;
     double alignShift, settleUntil; bool aligned;
     public double AlignShift => VblankAlign ? alignShift : 0;
@@ -210,9 +210,10 @@ sealed class FgScheduler
         if (VblankAlign && DisplayClock.Ok)
         {
             double d = DisplayClock.Nearest(target + Lead) - Lead - target, old = alignShift; // how far from a good present moment
+            // set once at the start of a run, never glided: with FreeSync the vblanks follow the presents, so following them
+            // chased its own tail (live: the shift slid 1.5 ms a second and wrapped every few seconds, each wrap a jump in
+            // the picture's timeline plus late frames)
             if (!aligned || double.IsNaN(nextSlot)) { alignShift = ((alignShift + d) % p + p) % p; aligned = true; Realigns++; }
-            else alignShift += Math.Clamp(d, -0.05, 0.05);
-            if (alignShift >= p) alignShift -= p; else if (alignShift < 0) alignShift += p; // only when the clocks differ
             target += alignShift - old;
         }
         else aligned = false;
