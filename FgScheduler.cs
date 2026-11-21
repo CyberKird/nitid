@@ -80,7 +80,7 @@ sealed class FgScheduler
     double alignShift, settleUntil; bool aligned;
     // Capture rate (samples a second, e.g. 59.94), once measured; DisplayMode picks 119.88 or 120 Hz from it
     public static double CaptureHz;
-    double capT0 = double.NaN; int capN;
+    double capT0 = double.NaN, capSum; int capN;
     // Low lag (X): each real frame is shown as soon as it is uploaded and the slots after it are predicted forward from the
     // last pair's motion (t > 1) instead of waiting for the next real frame. Saves the whole interpolation hold (~25 ms at
     // 120 fps); the price is short artifacts where motion changes suddenly or something comes out from behind an object.
@@ -123,7 +123,8 @@ sealed class FgScheduler
         // and wobbling timesteps without this.
         // capture rate: samples over the first 30 s of raw arrivals, measured once (the smoothed tick wandered 59.90..60.00,
         // and DisplayMode switched the monitor between 119 and 120 Hz on every wobble, live, ending in a driver crash)
-        if (CaptureHz == 0) { if (double.IsNaN(capT0)) { capT0 = arrival; capN = 0; } else if (++capN >= 1800) CaptureHz = capN * 1000.0 / (arrival - capT0); }
+        // only intervals of one tick count (a startup stall or a dropped sample measured 57.21 Hz live)
+        if (CaptureHz == 0) { if (!double.IsNaN(capT0) && arrival - capT0 > 12 && arrival - capT0 < 21) { capSum += arrival - capT0; if (++capN >= 1800) CaptureHz = capN * 1000.0 / capSum; } capT0 = arrival; }
         if (double.IsNaN(pll) || Math.Abs(arrival - (pll + tick)) > tick * 0.5) pll = arrival;
         else { double pred = pll + tick, e = arrival - pred; pll = pred + (e < 0 ? e * 0.5 : e * 0.03); }
         arrival = pll;

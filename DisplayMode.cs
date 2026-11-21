@@ -31,7 +31,6 @@ static class DisplayMode
     // flipped between grids, and each switch moved the picture's timeline (felt as rubber banding).
     public static bool Active => matched;
     static bool matched;
-    static int chosen, chosenFps; static double chosenCap;
     static System.Threading.Timer? recheck;
 
     // fps 0: put the saved mode back (if we changed it). Called on every settings change; acts only when the wish changes.
@@ -59,24 +58,17 @@ static class DisplayMode
             if (fps <= 0) return;
             var saved = Get(device, RegistryMode);
             if (saved.dmDisplayFrequency <= 0) return;
-            // Candidates: whole multiples of the rate, plus their 1000/1001 twins (119 = 119.88 Hz). Once the capture rate is
-            // known (59.94 from a PS5), the refresh that is an exact multiple of it wins, so the frame grid never slides
-            // against the monitor; until then the plain multiple.
-            int best = 0; double bestErr = double.MaxValue, cap = FgScheduler.CaptureHz;
-            // decided once per run: a refresh picked with the measured capture rate never changes again (each mode change
-            // blanks the screen and works the display driver; flipping 119/120 every few seconds crashed the PC live)
-            if (chosen != 0 && cap == chosenCap && chosenFps == fps) best = chosen; else
-            foreach (var m in Modes(device))
-            {
-                int f = m.dmDisplayFrequency;
-                if (m.dmPelsWidth != saved.dmPelsWidth || m.dmPelsHeight != saved.dmPelsHeight || f > saved.dmDisplayFrequency) continue;
-                bool exact = f % fps == 0, twin = (f + 1) % fps == 0;
-                if (!exact && !twin) continue;
-                double hz = exact ? f : (f + 1) / 1.001;
-                double err = cap > 20 ? Math.Abs(hz / cap - Math.Round(hz / cap)) : twin ? 1 : 0;
-                if (err < bestErr - 1e-4 || (Math.Abs(err - bestErr) <= 1e-4 && f > best)) { best = f; bestErr = err; }
-            }
-            if (cap > 20 && (chosen == 0 || chosenFps != fps)) { chosen = best; chosenCap = cap; chosenFps = fps; }
+            // The highest whole multiple of the rate the monitor offers (120 for 60 and 120 fps, so toggling frame generation
+            // never changes the mode), and its 1000/1001 twin (119 = 119.88 Hz) instead when the measured capture is 59.94
+            // (a PS5): then the frame grid never slides against the monitor. The capture rate is measured once per run
+            // (FgScheduler), so this switches at most once; switching 119/120 on every wobble crashed the PC live.
+            int top = 0; bool hasTwin = false;
+            var all = Modes(device).Where(m => m.dmPelsWidth == saved.dmPelsWidth && m.dmPelsHeight == saved.dmPelsHeight).Select(m => m.dmDisplayFrequency).ToHashSet();
+            foreach (int f in all) if (f % fps == 0 && f <= saved.dmDisplayFrequency && f > top) top = f;
+            hasTwin = top > 0 && all.Contains(top - 1);
+            double cap = FgScheduler.CaptureHz;
+            bool ntsc = cap > 20 && Math.Abs(cap * 1.001 - Math.Round(cap * 1.001)) < Math.Abs(cap - Math.Round(cap)) && Math.Abs(cap * 1.001 - Math.Round(cap * 1.001)) < 0.02;
+            int best = hasTwin && ntsc ? top - 1 : top;
             if (best == 0) { Note = $"no {fps}-multiple refresh at {saved.dmPelsWidth}x{saved.dmPelsHeight}"; return; }
             var cur = Get(device, CurrentMode);
             // already there and either ours or the user's own setting: nothing to do (a mode left by a closing copy is not ours,
