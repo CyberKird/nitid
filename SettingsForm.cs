@@ -82,6 +82,7 @@ sealed class SettingsForm : Form
                 new Row("Output rate", cbRate, "", "O"),
                 new Row("Pace to the monitor", cbPace, "", "K"),
                 new Row("Test mode", Tog(() => cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }), "Shows a 60 fps source as 30 plus generated frames and scores them against the real ones. Turns Auto off.", "P"),
+                new Row("Masks", Tog(() => cfg.FgMasksOn, v => cfg.FgMasksOn = v), "Areas that show the real frame instead of a generated one (minimap, subtitles). Press M on the preview to draw them, right-click one to remove it.", "M"),
                 new Row("Advanced", null) { Expander = true },
                 new Row("Low lag", Tog(() => cfg.FgLowLag, v => cfg.FgLowLag = v), "Predicts ahead instead of waiting for the next real frame (X). About 25 ms less delay, artifacts on sudden moves.") { Advanced = true },
                 new Row("Best quality", Tog(() => cfg.FgBestQuality, v => cfg.FgBestQuality = v), "Runs the model for every generated frame. May wobble at edges, uses more GPU. Off: fast, one run per real pair.") { Advanced = true },

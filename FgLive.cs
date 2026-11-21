@@ -71,7 +71,7 @@ sealed class FgLive : IFgHost, IDisposable
         ulong m;
         lock (r.Gate)
         {
-            if (reuse) r.Interpolate(fg.Flow, fg.Mask, Steady, slot, 0.5f, t); else r.Interpolate(fg.Flow, fg.Mask, Steady, slot);
+            if (reuse) r.Interpolate(fg.Flow, fg.Mask, Steady, slot, 0.5f, t); else r.Interpolate(fg.Flow, fg.Mask, Steady, slot, -1, t);
             m = r.Mark();
         }
         r.WaitMark(m);

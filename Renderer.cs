@@ -240,7 +240,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
     const string FgHlsl = @"
 Texture2D T0 : register(t0); Texture2D T1 : register(t1); Texture2D Fl : register(t2); Texture2D Mk : register(t3);
 SamplerState SL : register(s0);
-cbuffer C : register(b0) { float2 src; float steady; float tol; float s0; float s1; float tb; float tt; };
+cbuffer C : register(b0) { float2 src; float steady; float tol; float s0; float s1; float tb; float tt; float4 mk; float4 rects[8]; }; // mk.x masks, mk.y the frame's moment
 struct V { float4 p : SV_Position; float2 t : TEXCOORD0; };
 float4 PSHalf(V i) : SV_Target { return T0.SampleLevel(SL, float2(i.t.x, i.t.y * 1088.0 / 1080.0), 0); } // 2x2 average, bottom rows clamp
 float Mx(float3 v) { return max(max(v.x, v.y), v.z); }
@@ -274,6 +274,13 @@ float4 PSMid(V i) : SV_Target {
     float3 a = Cr(T0, (px + f.xy) / src);
     float3 b = Cr(T1, (px + f.zw) / src);
     float3 o = a * m + b * (1.0 - m);
+    // Masks (MaskEditor): inside, the nearest real frame (8 px feathered edge), so fixed overlays do not smear
+    float keepReal = 0;
+    for (int r = 0; r < (int)mk.x; r++) {
+        float2 d = min(px - rects[r].xy * src, rects[r].zw * src - px);
+        keepReal = max(keepReal, saturate(min(d.x, d.y) / 8.0));
+    }
+    if (keepReal > 0) o = lerp(o, mk.y >= 0.5 ? T1.Load(int3(int2(px), 0)).rgb : T0.Load(int3(int2(px), 0)).rgb, keepReal);
     if (steady > 0.5) {
         // Pixels that did not change between the two real frames (HUD, minimap, subtitles) are kept, not warped along
         // with the scene behind them. 3x3 neighbourhood so moving edges never count as still. Only where the warp would
@@ -311,6 +318,9 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
 
     ID3D11PixelShader? psHalf, psMid, psScCubic, psScPoint, psScLinear;
     ID3D11Buffer? cb;
+    // frame generation masks as fractions of the picture, 4 floats each (x0, y0, x1, y1); MaskEdit: shown while editing
+    public float[] Masks = [];
+    public volatile float[]? MaskEdit;
     ID3D11Texture2D? maskTex;
     ID3D11ShaderResourceView? srvMask;
     // Rings, so a present queued for later still has its picture while the next frames are made: real frames (RGB, full size)
@@ -351,7 +361,7 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
             psScCubic = dev.CreatePixelShader(Compiler.Compile(FgHlsl, "PSSc", "fg", "ps_5_0").Span);
             psScPoint = dev.CreatePixelShader(Compiler.Compile(FgHlsl, "PSSp", "fg", "ps_5_0").Span);
             psScLinear = dev.CreatePixelShader(Compiler.Compile(FgHlsl, "PSSl", "fg", "ps_5_0").Span);
-            cb = dev.CreateBuffer(new BufferDescription(32, BindFlags.ConstantBuffer));
+            cb = dev.CreateBuffer(new BufferDescription(176, BindFlags.ConstantBuffer));
             maskTex = dev.CreateTexture2D(new Texture2DDescription(Format.R16_Float, HalfW, HalfH, 1, 1, BindFlags.ShaderResource | BindFlags.UnorderedAccess));
             srvMask = dev.CreateShaderResourceView(maskTex);
             ShareResources(maskTex);
@@ -410,7 +420,11 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
     {
         UnpackMask(flow);
         float tb = baseT < 0 ? 0.5f : baseT, tt = baseT < 0 ? 0.5f : t;
-        float* c = stackalloc float[8] { rw, rh, steady ? 1f : 0f, 8f / 255f, tt / tb, (1 - tt) / (1 - tb), tb, tt };
+        float* c = stackalloc float[44];
+        c[0] = rw; c[1] = rh; c[2] = steady ? 1f : 0f; c[3] = 8f / 255f; c[4] = tt / tb; c[5] = (1 - tt) / (1 - tb); c[6] = tb; c[7] = tt;
+        var mk = Masks; int n = Math.Min(8, mk.Length / 4);
+        c[8] = n; c[9] = t < 0 ? 0.5f : t; c[10] = 0; c[11] = 0;
+        for (int i = 0; i < n * 4; i++) c[12 + i] = mk[i];
         ctx.UpdateSubresource(cb!, 0u, null, (IntPtr)c, 0u, 0u);
         srv4[0] = srvPrev; srv4[1] = srvCur; srv4[2] = srvFlow; srv4[3] = srvMask;
         Pass(rtvMidR[slot]!, 0, 0, rw, rh, psMid!, srv4);

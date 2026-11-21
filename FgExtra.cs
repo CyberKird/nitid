@@ -25,6 +25,18 @@ static partial class FgHarness
             sx += ex; sr += rep; si += ip; sh += half; n++;
         }
         if (n > 0) Console.WriteLine($"avg over {n}: predicted {sx / n:F2} dB, repeat {sr / n:F2} dB, interpolated {si / n:F2} dB");
+        // masks: inside a mask the in-between frame must be the nearest real frame (A before 1/2, B after), outside untouched
+        Feed(r, fg, seq[0]); Feed(r, fg, seq[2]); fg.Run(0.5f);
+        r.Interpolate(fg.Flow, fg.Mask, false, 0, 0.5f, 0.25f); var plain = new byte[W * H * 4]; r.ReadRgb(2, plain);
+        r.Masks = [0.1f, 0.1f, 0.5f, 0.5f];
+        r.Interpolate(fg.Flow, fg.Mask, false, 0, 0.5f, 0.25f); r.ReadRgb(2, mid);
+        var ra = new byte[W * H * 4]; r.ReadRgb(0, ra);
+        r.Interpolate(fg.Flow, fg.Mask, false, 0, 0.5f, 0.75f); var late = new byte[W * H * 4]; r.ReadRgb(2, late);
+        var rb = new byte[W * H * 4]; r.ReadRgb(1, rb);
+        r.Masks = [];
+        bool Same(byte[] x, byte[] y, int px0, int py0, int px1, int py1) { for (int yy = py0; yy < py1; yy++) for (int xx = px0; xx < px1; xx++) { int i = (yy * W + xx) * 4; for (int c = 0; c < 3; c++) if (x[i + c] != y[i + c]) return false; } return true; }
+        bool inA = Same(mid, ra, 300, 200, 900, 500), inB = Same(late, rb, 300, 200, 900, 500), outside = Same(mid, plain, 1100, 600, 1800, 1000);
+        Console.WriteLine($"mask check: inside = real A at t=0.25 {(inA ? "ok" : "FAIL")}, = real B at t=0.75 {(inB ? "ok" : "FAIL")}, outside unchanged {(outside ? "ok" : "FAIL")}");
         fg.Dispose(); r.Dispose(); form.Dispose();
         return 0;
     }

@@ -49,6 +49,7 @@ float4 PSOver(V i) : SV_Target { return T.SampleLevel(S, i.t, 0); }";
     // Render thread, after the picture and before Present: top-left corner, premultiplied alpha
     unsafe void DrawOverlay()
     {
+        DrawMaskEdit();
         byte[]? px; int w, h; bool dirty;
         lock (overlayGate) { px = overlayPixels; w = overlayW; h = overlayH; dirty = overlayDirty; overlayDirty = false; }
         if (dirty)
@@ -66,11 +67,7 @@ float4 PSOver(V i) : SV_Target { return T.SampleLevel(S, i.t, 0); }";
             }
         }
         if (overlaySrv == null || overlayTex == null) return;
-        if (psOver == null)
-        {
-            psOver = dev.CreatePixelShader(Compiler.Compile(OverlayHlsl, "PSOver", "over", "ps_5_0").Span);
-            overlayBlend = dev.CreateBlendState(new BlendDescription(Blend.One, Blend.InverseSourceAlpha));
-        }
+        OverlayShaders();
         var d = overlayTex.Description;
         int m = 16 * Math.Max(1, bw / 1920);
         ctx.OMSetRenderTargets(rtv!);
@@ -86,5 +83,45 @@ float4 PSOver(V i) : SV_Target { return T.SampleLevel(S, i.t, 0); }";
         ctx.OMSetBlendState(null);
         overlaySrv1[0] = null;
         ctx.PSSetShaderResources(0, overlaySrv1);
+    }
+
+    void OverlayShaders()
+    {
+        if (psOver != null) return;
+        psOver = dev.CreatePixelShader(Compiler.Compile(OverlayHlsl, "PSOver", "over", "ps_5_0").Span);
+        overlayBlend = dev.CreateBlendState(new BlendDescription(Blend.One, Blend.InverseSourceAlpha));
+    }
+
+    // Mask editing (MaskEditor): each rectangle filled with translucent red, drawn as a viewport over a 1x1 texture (no
+    // full-screen upload while dragging)
+    ID3D11Texture2D? maskEditTex; ID3D11ShaderResourceView? maskEditSrv;
+    unsafe void DrawMaskEdit()
+    {
+        var m = MaskEdit;
+        if (m == null || m.Length < 4) return;
+        OverlayShaders();
+        if (maskEditSrv == null)
+        {
+            uint px = (90u << 24) | (90u << 16) | (20u << 8) | 20u; // B8G8R8A8 premultiplied: alpha 90, red 90, green and blue 20
+            var init = new SubresourceData((IntPtr)(&px), 4);
+            maskEditTex = dev.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm, 1, 1, 1, 1, BindFlags.ShaderResource), init);
+            maskEditSrv = dev.CreateShaderResourceView(maskEditTex);
+        }
+        ctx.OMSetRenderTargets(rtv!);
+        ctx.OMSetBlendState(overlayBlend);
+        ctx.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        ctx.VSSetShader(vs);
+        ctx.PSSetShader(psOver);
+        overlaySrv1[0] = maskEditSrv; ctx.PSSetShaderResources(0, overlaySrv1);
+        overlaySamp[0] = point; ctx.PSSetSamplers(0, overlaySamp);
+        for (int i = 0; i + 3 < m.Length; i += 4)
+        {
+            int x0 = (int)(m[i] * bw), y0 = (int)(m[i + 1] * bh), x1 = (int)(m[i + 2] * bw), y1 = (int)(m[i + 3] * bh);
+            if (x1 - x0 < 1 || y1 - y0 < 1) continue;
+            ctx.RSSetViewport(x0, y0, x1 - x0, y1 - y0);
+            ctx.Draw(3u, 0u);
+        }
+        ctx.OMSetBlendState(null);
+        overlaySrv1[0] = null; ctx.PSSetShaderResources(0, overlaySrv1);
     }
 }

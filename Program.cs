@@ -104,7 +104,7 @@ sealed class PreviewForm : Form
         ContextMenuStrip = menu;
         idle.Tick += (_, _) => { idle.Stop(); if (!menu.Visible) Cursor = blank; };
         MouseMove += (_, _) => { Cursor = Cursors.Default; idle.Stop(); idle.Start(); };
-        DoubleClick += (_, _) => { cfg.Fullscreen = !cfg.Fullscreen; Apply(false, true); };
+        DoubleClick += (_, _) => { if (MaskEditor.Editing) return; cfg.Fullscreen = !cfg.Fullscreen; Apply(false, true); };
 
         ApplyMode();
         renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler, Sharpness = cfg.FsrSharpness, CnnSharpen = cfg.CnnSharpen }; Looks.Push(renderer, cfg);
@@ -134,7 +134,7 @@ sealed class PreviewForm : Form
     {
         renderer.Vsync = cfg.Vsync;
         renderer.Scaler = cfg.Scaler;
-        renderer.Sharpness = cfg.FsrSharpness;
+        renderer.Sharpness = cfg.FsrSharpness; if (!MaskEditor.Editing) renderer.Masks = MaskEditor.Active(cfg);
         renderer.CnnSharpen = cfg.CnnSharpen; Looks.Push(renderer, cfg); DisplayMode.Match(TargetScreen.DeviceName, cfg.MatchRefresh && cfg.Fullscreen ? (!cfg.FrameGen ? 60 : cfg.Auto ? 120 : Settings.ValidRate(cfg.OutputRate)) : 0);
         renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen && Form.ActiveForm == this;
         RestartAudio();
@@ -184,7 +184,7 @@ sealed class PreviewForm : Form
     void UpdateHud()
     {
         if (!IsHandleCreated || !Visible) return;
-        renderer.SetOverlay(status != "" ? status : cfg.Stats ? statsText : "", DeviceDpi / 96f); // drawn in the picture: a window on top would stop FreeSync
+        renderer.SetOverlay(MaskEditor.Hint ?? (status != "" ? status : cfg.Stats ? statsText : ""), DeviceDpi / 96f); // drawn in the picture: a window on top would stop FreeSync
         Text = status == "" && cfg.Stats && statsText != "" ? $"{Title} - {statsText.Split((char)10)[0]}" : Title; // also readable from the taskbar
     }
 
@@ -256,7 +256,8 @@ sealed class PreviewForm : Form
     {
         switch (key)
         {
-            case Keys.Escape: Close(); return true;
+            case Keys.Escape: if (MaskEditor.Editing) MaskEditor.Toggle(this, cfg, renderer, UpdateHud); else Close(); return true;
+            case Keys.M: MaskEditor.Toggle(this, cfg, renderer, UpdateHud); return true; // draw frame generation masks
             case Keys.F2: OpenSettings(); return true;
             case Keys.F9: ClipGrab.Save(); return true;
             case Keys.F10: if (live != null) live.Dump = 1; return true; // dump real + generated frames (FgLive)
@@ -273,8 +274,7 @@ sealed class PreviewForm : Form
             case Keys.P: ToggleTest(); return true;
             case Keys.H: cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); return true;
             case Keys.K: CyclePace(); return true;
-            case Keys.E: cfg.Exclusive = !cfg.Exclusive; Apply(false, false); return true;
-            case Keys.I: cfg.Stats = !cfg.Stats; Apply(false, false); return true;
+            case Keys.E: cfg.Exclusive = !cfg.Exclusive; Apply(false, false); return true; case Keys.I: cfg.Stats = !cfg.Stats; Apply(false, false); return true;
             case Keys.T: cfg.TopMost = !cfg.TopMost; Apply(false, false); return true;
             case Keys.X: cfg.FgLowLag = !cfg.FgLowLag; Apply(false, false); return true;
         }
