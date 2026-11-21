@@ -3,7 +3,8 @@
 // repeating B (what the screen shows without prediction) and to interpolation (B made from A and C, the normal mode).
 static partial class FgHarness
 {
-    static int Extra(string clip)
+    // dumpDir: also writes each interpolated middle frame as rife_<n>.rgba (n = index of the real frame it stands for)
+    static int Extra(string clip, string? dumpDir = null)
     {
         var (form, r, fg) = Gpu();
         var seq = LoadSeq(clip);
@@ -21,6 +22,7 @@ static partial class FgHarness
             r.Interpolate(fg.Flow, fg.Mask, false, 0, 0.5f, 1.5f); r.ReadRgb(2, mid); double half = Psnr(mid, rgb[i + 1]); // sanity: 1.5 sits between B and C
             Feed(r, fg, seq[i]); Feed(r, fg, seq[i + 2]);
             fg.Run(0.5f); r.Interpolate(fg.Flow, fg.Mask, false, 0); r.ReadRgb(2, mid); double ip = Psnr(mid, rgb[i + 1]);
+            if (dumpDir != null) { Directory.CreateDirectory(dumpDir); File.WriteAllBytes(Path.Combine(dumpDir, $"rife_{i + 1:D2}.rgba"), mid); }
             Console.WriteLine($"  {i,2}: predicted C {ex:F2} dB   repeat B {rep:F2} dB   (interpolated B {ip:F2} dB, t=1.5 vs B {half:F2})");
             sx += ex; sr += rep; si += ip; sh += half; n++;
         }
