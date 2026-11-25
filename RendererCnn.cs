@@ -58,7 +58,7 @@ O PS0(V i) {
 }
 O PSMid(V i) {
     int2 p = int2(i.p.xy); float4 a[G]; [unroll] for (int g = 0; g < G; g++) a[g] = 0;
-    [unroll] for (int t = 0; t < 9; t++) {
+    [loop] for (int t = 0; t < 9; t++) {
         int2 q = Clamp(p + int2(t % 3 - 1, t / 3 - 1), Fi[0]);
         [unroll] for (int g = 0; g < G; g++) {
             float4 v = Fi[g].Load(int3(q, 0));
