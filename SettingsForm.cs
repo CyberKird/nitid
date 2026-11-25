@@ -72,6 +72,8 @@ sealed class SettingsForm : Form
                 new Row("Scaling", cbScale, "", "S"),
                 new Row("Sharpening", cbSharp, "Strength used by FSR 1, and by AI 2x when the switch below is on.", "R"),
                 new Row("Sharpen after AI 2x", Tog(() => cfg.CnnSharpen, v => cfg.CnnSharpen = v), "Adds the sharpening above to AI 2x. Off: only the detail the network adds."),
+                new Row("Sharp colour edges", Tog(() => cfg.ChromaCubic, v => cfg.ChromaCubic = v), "Rebuilds the card's half-width colour with a sharper filter (Catmull-Rom) instead of a soft blend. On by default."),
+                new Row("Reduce capture noise", Tog(() => cfg.Denoise, v => cfg.Denoise = v), "Calms the card's faint flicker in still areas. Anything that moves passes untouched. On by default."),
                 new Row("Look", cbLook, "", "U"),
                 new Row("Look intensity", tbLook, "How strong the look is. Has no effect when the look is Off."),
                 new Row("LUT file", cbLut, @"Used by the LUT look. Put .cube files in %APPDATA%\ElgatoPreview\luts."),

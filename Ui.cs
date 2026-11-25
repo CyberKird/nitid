@@ -9,6 +9,8 @@ sealed class Settings
     public bool Vsync { get; set; }
     public int Scaler { get; set; } = 3; // 0 = bicubic, 1 = pixel-exact, 2 = bilinear, 3 = AMD FSR 1 (default), 4 = AI 2x (learned, RendererCnn.cs)
     public bool CnnSharpen { get; set; } // RCAS after the AI 2x scaler, strength = FsrSharpness
+    public bool ChromaCubic { get; set; } = true; // 4:2:2 colour to full width with Catmull-Rom (sharper colour edges) instead of bilinear
+    public bool Denoise { get; set; } = true; // light temporal filter on the card's own noise, still areas only (RendererDenoise.cs)
     public float FsrSharpness { get; set; } = DefaultSharpness; // RCAS stops: 0 = AMD's maximum, each stop halves it
     public int Look { get; set; } // Looks preset (Looks.cs, U): 0 off (default, the game as captured), 1 Faithful+, 2 Deband, 3 LUT
     public float LookAmount { get; set; } = Looks.DefaultAmount; // intensity 0..1

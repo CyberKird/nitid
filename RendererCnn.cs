@@ -14,6 +14,7 @@ using Vortice.DXGI;
 sealed partial class Renderer
 {
     public volatile bool CnnSharpen; // light RCAS after the network, strength = FSR sharpness setting
+    public byte[]? CnnBlob; // self-test only: weights used instead of the embedded cnn.weights (set before the first AI 2x pass)
     int cnnD, cnnM, cnnG;
     ID3D11PixelShader? psC0, psCMid, psCLast, psCOut;
     ID3D11Buffer?[] cbC = [];
@@ -102,7 +103,7 @@ float4 PSOut(V i) : SV_Target {
         if (psC0 == null)
         {
             // weights blob: int32 D, int32 M, then float4 constants per layer (layer 0, M middle layers, last), see tools/srtrain/export.py
-            byte[] b = EmbeddedBytes("cnn.weights");
+            byte[] b = CnnBlob ?? EmbeddedBytes("cnn.weights");
             cnnD = BitConverter.ToInt32(b, 0); cnnM = BitConverter.ToInt32(b, 4); cnnG = cnnD / 4;
             int[] n = [.. new[] { 27 * cnnG }, .. Enumerable.Repeat(9 * cnnG * cnnD + 2 * cnnG, cnnM), 36 * cnnG + 1];
             if (cnnD % 4 != 0 || cnnG > 4 || n.Max() > 1024 || b.Length != 8 + n.Sum() * 16) throw new InvalidDataException("cnn.weights does not match");

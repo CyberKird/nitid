@@ -49,8 +49,26 @@ float4 Yuy(V i, int mode) {
     float2 c;
     if (mode == 1) c = Cc(int2(q.x >> 1, q.y));
     else {
+        // chroma sample i sits on luma sample 2i (co-sited 4:2:2), so luma pixel x is at chroma position x / 2
         float2 cp = float2((p.x - 0.5) * 0.5, p.y - 0.5); int2 k0 = (int2)floor(cp); float2 cf = cp - floor(cp);
+#if CHROMA_CR
+        // Catmull-Rom on the chroma grid. At 1:1 this is exactly Microsoft's 4:2:2 -> 4:4:4 rule: even pixels take the
+        // chroma sample, odd pixels (9 (c[i] + c[i+1]) - (c[i-1] + c[i+2])) / 16, rows untouched (vertical is already full).
+        float4 cx = float4(cf.x * (-0.5 + cf.x * (1.0 - 0.5 * cf.x)), 1.0 + cf.x * cf.x * (-2.5 + 1.5 * cf.x), cf.x * (0.5 + cf.x * (2.0 - 1.5 * cf.x)), cf.x * cf.x * (-0.5 + 0.5 * cf.x));
+        if (cf.y == 0) {
+            c = cx.x * Cc(k0 + int2(-1, 0)) + cx.y * Cc(k0) + cx.z * Cc(k0 + int2(1, 0)) + cx.w * Cc(k0 + int2(2, 0));
+        } else {
+            float4 cy = float4(cf.y * (-0.5 + cf.y * (1.0 - 0.5 * cf.y)), 1.0 + cf.y * cf.y * (-2.5 + 1.5 * cf.y), cf.y * (0.5 + cf.y * (2.0 - 1.5 * cf.y)), cf.y * cf.y * (-0.5 + 0.5 * cf.y));
+            c = 0;
+            [unroll] for (int j = 0; j < 4; j++) {
+                float2 r = 0;
+                [unroll] for (int k = 0; k < 4; k++) r += cx[k] * Cc(k0 + int2(k - 1, j - 1));
+                c += cy[j] * r;
+            }
+        }
+#else
         c = lerp(lerp(Cc(k0), Cc(k0 + int2(1, 0)), cf.x), lerp(Cc(k0 + int2(0, 1)), Cc(k0 + int2(1, 1)), cf.x), cf.y);
+#endif
     }
     return float4(Rgb(l, c.x, c.y), 1);
 }
@@ -62,7 +80,13 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
     readonly ID3D11DeviceContext ctx;
     readonly IDXGISwapChain1 sc;
     readonly ID3D11VertexShader vs;
-    readonly ID3D11PixelShader psNv12, psYuyCubic, psYuyPoint, psYuyLinear;
+    readonly ID3D11PixelShader psNv12, psYuyPoint;
+    // YUY2 converters with bilinear chroma [0] and Catmull-Rom chroma [1] (ChromaCubic)
+    readonly ID3D11PixelShader[] yuyCubic = new ID3D11PixelShader[2], yuyLinear = new ID3D11PixelShader[2];
+    ID3D11PixelShader psYuyCubic => yuyCubic[ChromaCubic ? 1 : 0];
+    ID3D11PixelShader psYuyLinear => yuyLinear[ChromaCubic ? 1 : 0];
+    // 4:2:2 chroma to full width with Catmull-Rom (Microsoft's rule) instead of bilinear: sharper colour edges
+    public volatile bool ChromaCubic = true;
     readonly ID3D11SamplerState point, linear;
     readonly ID3D11ShaderResourceView?[] srvs = new ID3D11ShaderResourceView?[2];
     readonly ID3D11SamplerState[] samplers = new ID3D11SamplerState[2];
@@ -101,9 +125,13 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
 
         vs = dev.CreateVertexShader(Compiler.Compile(Hlsl, "VS", "s", "vs_5_0").Span);
         psNv12 = dev.CreatePixelShader(Compiler.Compile(Hlsl, "PS", "s", "ps_5_0").Span);
-        psYuyCubic = dev.CreatePixelShader(Compiler.Compile(Hlsl, "PSYc", "s", "ps_5_0").Span);
-        psYuyPoint = dev.CreatePixelShader(Compiler.Compile(Hlsl, "PSYp", "s", "ps_5_0").Span);
-        psYuyLinear = dev.CreatePixelShader(Compiler.Compile(Hlsl, "PSYl", "s", "ps_5_0").Span);
+        psYuyPoint = dev.CreatePixelShader(Compiler.Compile("#define CHROMA_CR 0\n" + Hlsl, "PSYp", "s", "ps_5_0").Span);
+        for (int k = 0; k < 2; k++)
+        {
+            string src = "#define CHROMA_CR " + k + "\n" + Hlsl;
+            yuyCubic[k] = dev.CreatePixelShader(Compiler.Compile(src, "PSYc", "s", "ps_5_0").Span);
+            yuyLinear[k] = dev.CreatePixelShader(Compiler.Compile(src, "PSYl", "s", "ps_5_0").Span);
+        }
         point = dev.CreateSamplerState(new SamplerDescription(Filter.MinMagMipPoint, TextureAddressMode.Clamp, TextureAddressMode.Clamp, TextureAddressMode.Clamp));
         linear = dev.CreateSamplerState(new SamplerDescription(Filter.MinMagMipLinear, TextureAddressMode.Clamp, TextureAddressMode.Clamp, TextureAddressMode.Clamp));
         samplers[1] = linear; // chroma is half-res: always filtered
@@ -189,6 +217,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         Textures(fw, fh, yuy2);
         Resize();
         Upload(data, pitch, fh, yuy2);
+        DenoiseFrame(fw, fh, yuy2);
         DirectBlit(rtv!, bw, bh, fw, fh, yuy2, Scaler);
         DrawOverlay();
         sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
@@ -212,7 +241,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         ctx.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         ctx.VSSetShader(vs);
         ctx.PSSetShader(yuy2 ? mode switch { 1 => psYuyPoint, 2 => psYuyLinear, _ => psYuyCubic } : psNv12);
-        ctx.PSSetShaderResources(0, srvs!);
+        ctx.PSSetShaderResources(0, Src!);
         samplers[0] = mode == 1 ? point : linear;
         ctx.PSSetSamplers(0, samplers);
         ctx.Draw(3u, 0u);
@@ -226,7 +255,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         ctx.PSSetSamplers(0, samplers);
         ctx.OMSetRenderTargets(rtvCur!); ctx.RSSetViewport(0, 0, fw, fh);
         ctx.IASetPrimitiveTopology(PrimitiveTopology.TriangleList); ctx.VSSetShader(vs);
-        ctx.PSSetShaderResources(0, srvs!); ctx.PSSetShader(yuy2 ? psYuyCubic : psNv12); ctx.Draw(3u, 0u);
+        ctx.PSSetShaderResources(0, Src!); ctx.PSSetShader(yuy2 ? psYuyCubic : psNv12); ctx.Draw(3u, 0u);
         ctx.PSSetShaderResources(0, none); // no per-frame allocation
     }
 
@@ -405,6 +434,7 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
         Link(l);
         ctx4!.Wait(fence!, l.Value); // GPU side: the model is done reading the buffer we overwrite
         Upload(data, pitch, fh, yuy2);
+        DenoiseFrame(fw, fh, yuy2);
         curReal = (curReal + 1) % Ring;
         ToRgb(fw, fh, yuy2);
         Pass(rtvHalf[l.Cur]!, 0, 0, HalfW, HalfH, psHalf!, srvCur);

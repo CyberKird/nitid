@@ -110,6 +110,7 @@ float4 PSRcas(V i) : SV_Target { AF1 r, g, b; FsrRcasF(r, g, b, AU2(int2(i.p.xy)
         Textures(fw, fh, yuy2);
         FgResources(fw, fh);
         Upload(data, pitch, fh, yuy2);
+        DenoiseFrame(fw, fh, yuy2);
         ToRgb(fw, fh, yuy2);
     }
 

@@ -22,6 +22,7 @@ static class Program
         Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High;
         timeBeginPeriod(1);
         if (args.Length >= 3 && args[0] == "--fgtest") { FgTest.Run(args[1], args[2], args.Length < 4 || args[3] != "nohud"); return; }
+        if (args.Length >= 1 && args[0] == "--fidtest") { Environment.ExitCode = FidTest.Run(args); return; }
         if (args.Length >= 3 && args[0] == "--scaletest") { ScaleTest.Run(args[1], args[2]); return; }
         if (args.Length >= 3 && args[0] == "--looktest") { LookTest.Run(args[1], args[2], args.Length >= 4 ? args[3] : ""); return; }
         if (args.Length >= 2 && args[0] == "--settingspreview") { SettingsPreview.Run(args); return; }
@@ -107,7 +108,7 @@ sealed class PreviewForm : Form
         DoubleClick += (_, _) => { if (MaskEditor.Editing) return; cfg.Fullscreen = !cfg.Fullscreen; Apply(false, true); };
 
         ApplyMode();
-        renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler, Sharpness = cfg.FsrSharpness, CnnSharpen = cfg.CnnSharpen }; Looks.Push(renderer, cfg);
+        renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler, Sharpness = cfg.FsrSharpness, CnnSharpen = cfg.CnnSharpen, ChromaCubic = cfg.ChromaCubic, Denoise = cfg.Denoise }; Looks.Push(renderer, cfg);
         DisplayClock.Start(renderer.Output);
         RestartAudio();
         thread = new Thread(CaptureLoop) { IsBackground = true, Name = "capture" };
@@ -135,7 +136,7 @@ sealed class PreviewForm : Form
         renderer.Vsync = cfg.Vsync;
         renderer.Scaler = cfg.Scaler;
         renderer.Sharpness = cfg.FsrSharpness; if (!MaskEditor.Editing) renderer.Masks = MaskEditor.Active(cfg);
-        renderer.CnnSharpen = cfg.CnnSharpen; Looks.Push(renderer, cfg); DisplayMode.Match(TargetScreen.DeviceName, cfg.MatchRefresh && cfg.Fullscreen ? (!cfg.FrameGen ? 60 : cfg.Auto ? 120 : Settings.ValidRate(cfg.OutputRate)) : 0);
+        renderer.CnnSharpen = cfg.CnnSharpen; renderer.ChromaCubic = cfg.ChromaCubic; renderer.Denoise = cfg.Denoise; Looks.Push(renderer, cfg); DisplayMode.Match(TargetScreen.DeviceName, cfg.MatchRefresh && cfg.Fullscreen ? (!cfg.FrameGen ? 60 : cfg.Auto ? 120 : Settings.ValidRate(cfg.OutputRate)) : 0);
         renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen && Form.ActiveForm == this;
         RestartAudio();
         if (relayout) ApplyMode(); else { TopMost = cfg.TopMost; UpdateHud(); }
