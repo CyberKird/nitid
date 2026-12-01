@@ -9,7 +9,7 @@ from PIL import Image
 
 out = sys.argv[1]; step = int(sys.argv[2]) if len(sys.argv) > 2 else 4
 W, H = 1920, 1080
-clips = os.path.expandvars(r"%APPDATA%\ElgatoPreview\clips")
+clips = os.path.expandvars(r"%APPDATA%\Nitid\clips")
 rng = np.random.default_rng(7)
 
 def to_rgb(yuy):  # YUY2 -> RGB float, chroma Catmull-Rom co-sited (the app's new default)

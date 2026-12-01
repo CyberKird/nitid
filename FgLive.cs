@@ -79,14 +79,14 @@ sealed class FgLive : IFgHost, IDisposable
     }
 
     // F10 diagnostics: the next in-between frames of a few pairs plus their two real frames, as raw RGBA 1920x1080 files in
-    // %APPDATA%\ElgatoPreview\clips (gen_<n>_<t>.rgba, real_<n>_a/b.rgba). Slow readbacks: a short hitch while it runs.
+    // %APPDATA%\Nitid\clips (gen_<n>_<t>.rgba, real_<n>_a/b.rgba). Slow readbacks: a short hitch while it runs.
     public volatile int Dump;
     int dumpN; byte[]? dumpBuf;
     void DumpFrames(float t, int slot, bool fresh)
     {
         try
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "clips");
+            string dir = Path.Combine(AppData.Dir, "clips");
             Directory.CreateDirectory(dir);
             dumpBuf ??= new byte[1920 * 1080 * 4];
             lock (r.Gate)

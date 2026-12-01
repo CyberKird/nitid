@@ -97,8 +97,8 @@ static class DisplayMode
     }
     static string logged = "-";
     static double lastCap;
-    static readonly string CapFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "capture-hz.txt");
-    static readonly string LogFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "pacing.log");
+    static readonly string CapFile = Path.Combine(AppData.Dir, "capture-hz.txt");
+    static readonly string LogFile = Path.Combine(AppData.Dir, "pacing.log");
 
     static DEVMODE Get(string device, int mode)
     {

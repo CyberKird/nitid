@@ -40,7 +40,7 @@ sealed class PaceAuto
     }
 
     // Changes only, so it can be checked without the stats window (which itself makes Windows compose the picture)
-    static readonly string LogFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "pacing.log");
+    static readonly string LogFile = Path.Combine(AppData.Dir, "pacing.log");
     static void Log(string s) { try { File.AppendAllText(LogFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {s}{Environment.NewLine}"); } catch { } }
 
     public string Note(int mode) => mode == Auto

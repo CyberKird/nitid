@@ -1,8 +1,8 @@
-// One line per second of frame generation stats in %APPDATA%\ElgatoPreview\stats.log, so pacing can be checked while the
+// One line per second of frame generation stats in %APPDATA%\Nitid\stats.log, so pacing can be checked while the
 // user plays without the stats window (which itself makes Windows compose the picture). Starts over past 2 MB.
 static class StatsLog
 {
-    static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "stats.log");
+    static readonly string File_ = Path.Combine(AppData.Dir, "stats.log");
 
     public static void Write(string line)
     {

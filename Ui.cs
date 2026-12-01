@@ -1,5 +1,24 @@
 using System.Text.Json;
 
+// %APPDATA%\Nitid: settings, logs, clips, luts. A user coming from the old ElgatoPreview name gets that folder moved over once.
+static class AppData
+{
+    public static readonly string Dir = Resolve();
+    static string Resolve()
+    {
+        string root = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string dir = Path.Combine(root, "Nitid"), old = Path.Combine(root, "ElgatoPreview");
+        try
+        {
+            if (!Directory.Exists(dir) && Directory.Exists(old)) Directory.Move(old, dir);
+            else if (Directory.Exists(old) && !File.Exists(Path.Combine(dir, "settings.json")) && File.Exists(Path.Combine(old, "settings.json")))
+            { Directory.CreateDirectory(dir); File.Copy(Path.Combine(old, "settings.json"), Path.Combine(dir, "settings.json")); }
+        }
+        catch { }
+        return dir;
+    }
+}
+
 sealed class Settings
 {
     public string Device { get; set; } = "HD60";
@@ -56,7 +75,8 @@ sealed class Settings
     public bool Stats { get; set; }
     public bool TopMost { get; set; }
 
-    static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "settings.json");
+    static readonly string File_ = Path.Combine(AppData.Dir, "settings.json");
+    public static bool FirstRun; // no settings.json yet: the preview shows a short welcome tip (static, never saved)
     // Keys missing from an older settings.json keep their defaults (property initializers); bad values are corrected, not reset
     public static Settings Load()
     {
@@ -68,7 +88,7 @@ sealed class Settings
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty(nameof(Auto), out _)) s.Auto = false; // existing install: keep what the user had set up
         }
-        catch { s = new(); }
+        catch { s = new(); FirstRun = !File.Exists(File_); }
         s.OutputRate = ValidRate(s.OutputRate);
         if (s.Scaler is < 0 or > 4) s.Scaler = 3;
         if (s.Look < 0 || s.Look >= Looks.Names.Length) s.Look = Looks.Off;
@@ -97,38 +117,23 @@ static class CaptureCards
     }
 }
 
-// Click-through status/stats overlay owned by the preview window
-sealed class Hud : Form
+// A capture problem the user can act on: Message = "Short title\nThe one next step", Detail = the technical part (shown
+// with the stats, I). From turns any other exception into the same shape, so raw exception text is never the
+// only thing on screen.
+sealed class CaptureProblem(string message, string detail = "") : Exception(message)
 {
-    readonly Label l = new() { AutoSize = true, ForeColor = Color.White, Font = new Font("Segoe UI", 12f), Padding = new Padding(14, 10, 14, 10), MaximumSize = new Size(1000, 0) };
-    public Hud()
-    {
-        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual;
-        BackColor = Color.FromArgb(20, 20, 22); Opacity = 0.88; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Controls.Add(l);
-    }
-    protected override bool ShowWithoutActivation => true;
-    protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x80 | 0x20; return p; } } // noactivate, toolwindow, click-through
-    public void Set(string text, Point at) { l.Text = text; Location = at; Visible = text != ""; }
-}
+    public string Detail { get; } = detail;
 
-sealed class DarkColors : ProfessionalColorTable
-{
-    static readonly Color Bg = Color.FromArgb(28, 28, 30), Hi = Color.FromArgb(58, 58, 62);
-    public override Color ToolStripDropDownBackground => Bg;
-    public override Color ImageMarginGradientBegin => Bg;
-    public override Color ImageMarginGradientMiddle => Bg;
-    public override Color ImageMarginGradientEnd => Bg;
-    public override Color MenuBorder => Hi;
-    public override Color MenuItemBorder => Hi;
-    public override Color MenuItemSelected => Hi;
-    public override Color MenuItemSelectedGradientBegin => Hi;
-    public override Color MenuItemSelectedGradientEnd => Hi;
-    public override Color MenuItemPressedGradientBegin => Hi;
-    public override Color MenuItemPressedGradientEnd => Hi;
-    public override Color SeparatorDark => Hi;
-    public override Color SeparatorLight => Bg;
-    public override Color CheckBackground => Hi;
-    public override Color CheckSelectedBackground => Hi;
-    public override Color CheckPressedBackground => Hi;
+    public static CaptureProblem From(Exception ex)
+    {
+        if (ex is CaptureProblem p) return p;
+        string detail = $"{ex.GetType().Name} 0x{ex.HResult:X8}: {ex.Message.Trim()}";
+        return (uint)ex.HResult switch
+        {
+            0x80070005 => new("Windows is blocking the capture card\nTurn on Settings > Privacy & security > Camera > Let desktop apps access your camera.", detail),
+            0xC00D3704 or 0xC00D3EA3 or 0x800700AA or 0x80070020 => new("The capture card is busy\nClose the other app using it (OBS, Camera, Discord). Nitid retries every second.", detail),
+            0xC00D3EA2 or 0x8007048F => new("Capture card disconnected\nReconnecting. If this stays, check the USB cable.", detail),
+            _ => new("The capture stopped\nNitid retries every second. If this stays, unplug the card and plug it back in.", detail),
+        };
+    }
 }

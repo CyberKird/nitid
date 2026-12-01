@@ -75,7 +75,8 @@ sealed class SettingsPage : Control
         int[] y = [top, top, top];
         foreach (var sec in Sections)
         {
-            int x = Margin + sec.Column * (ColW + Gap), cy = y[sec.Column];
+            int col = sec.Column >= 0 ? sec.Column : Array.IndexOf(y, y.Min()); // -1: the shortest column so far (keeps the window short when Advanced opens)
+            int x = Margin + col * (ColW + Gap), cy = y[col];
             sec.Head = new Point(x + P(2), cy);
             cy += H(fHead) + P(10);
             int cardTop = cy;
@@ -102,7 +103,7 @@ sealed class SettingsPage : Control
             }
             cy += P(4);
             sec.Card = new Rectangle(x, cardTop, ColW, cy - cardTop);
-            y[sec.Column] = cy + P(24);
+            y[col] = cy + P(24);
         }
         int w = 2 * Margin + Columns * ColW + (Columns - 1) * Gap;
         return new Size(w, y.Max() - P(24) + Margin);
@@ -128,23 +129,38 @@ sealed class SettingsPage : Control
             {
                 if (!r.Shown) continue;
                 if (prev != null) using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, r.Bounds.X + PadX, r.Bounds.Y, r.Bounds.Right - PadX, r.Bounds.Y);
-                PaintRow(g, r);
                 prev = r;
+                if (e.ClipRectangle.IntersectsWith(r.Bounds)) PaintRow(g, r);
             }
         }
+    }
+
+    // Hover tint of a clickable row: a soft rounded plate inside the card, faded in and out
+    Color RowBack(Row r)
+    {
+        float t = tints.TryGetValue(r, out var tw) ? tw.Eased : 0;
+        return t <= 0 ? Theme.Card : Theme.Mix(Theme.Card, Theme.Field, t * 0.75f);
     }
 
     void PaintRow(Graphics g, Row r)
     {
         int x = r.Bounds.X + PadX, tw = TextW(r);
+        var back = RowBack(r);
+        if (back != Theme.Card)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Theme.Fill(g, back, RectangleF.Inflate(r.Bounds, -P(5), -P(3)), P(7));
+            g.SmoothingMode = SmoothingMode.None;
+        }
         if (r.Expander)
         {
             int ey = r.Bounds.Y + (r.Bounds.Height - H(fRow)) / 2;
             string t = r.Title;
-            TextRenderer.DrawText(g, t, fRow, new Point(x, ey), Theme.Dim, Theme.Card, One);
+            var ec = back == Theme.Card ? Theme.Dim : Theme.Mix(Theme.Dim, Theme.Text, tints[r].Eased);
+            TextRenderer.DrawText(g, t, fRow, new Point(x, ey), ec, back, One);
             float cx = x + W(t, fRow) + P(12), cy = ey + H(fRow) / 2f, a = P(4);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using var pen = new Pen(Theme.Dim, Math.Max(1.2f, 1.4f * S)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            using var pen = new Pen(ec, Math.Max(1.2f, 1.4f * S)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
             g.DrawLines(pen, ShowAdvanced
                 ? [new PointF(cx - a, cy - a / 2), new PointF(cx, cy + a / 2), new PointF(cx + a, cy - a / 2)]
                 : [new PointF(cx - a / 2, cy - a), new PointF(cx + a / 2, cy), new PointF(cx - a / 2, cy + a)]);
@@ -157,35 +173,59 @@ sealed class SettingsPage : Control
         int block = th + (hint == "" ? 0 : P(3) + TextRenderer.MeasureText(hint, fHint, new Size(tw, int.MaxValue), Flow).Height);
         int y = r.Bounds.Y + PadY + (Stacked(r) || r.Editor == null ? 0 : Math.Max(0, (EditorSize(r.Editor).Height - block) / 2));
         int titleW = Math.Min(W(r.Title, fRow), tw);
-        TextRenderer.DrawText(g, r.Title, fRow, new Rectangle(x, y, titleW, th), enabled ? Theme.Text : Theme.Faint, Theme.Card, One);
-        if (r.Key != "") KeyCap(g, r.Key, x + titleW + P(8), y + th / 2);
-        if (hint != "") TextRenderer.DrawText(g, hint, fHint, new Rectangle(x, y + th + P(3), tw, TextRenderer.MeasureText(hint, fHint, new Size(tw, int.MaxValue), Flow).Height), enabled ? Theme.Dim : Theme.Faint, Theme.Card, Flow);
+        TextRenderer.DrawText(g, r.Title, fRow, new Rectangle(x, y, titleW, th), enabled ? Theme.Text : Theme.Faint, back, One);
+        if (r.Key != "") KeyCap(g, r.Key, x + titleW + P(8), y + th / 2, back);
+        if (hint != "") TextRenderer.DrawText(g, hint, fHint, new Rectangle(x, y + th + P(3), tw, TextRenderer.MeasureText(hint, fHint, new Size(tw, int.MaxValue), Flow).Height), enabled ? Theme.Dim : Theme.Faint, back, Flow);
     }
 
     // Small outlined key cap: the preview's keyboard shortcut for this setting
-    void KeyCap(Graphics g, string key, int x, int cy)
+    void KeyCap(Graphics g, string key, int x, int cy, Color back)
     {
         int kw = Math.Max(W(key, fKey) + P(10), P(20)), kh = H(fKey) + P(4);
         var r = new RectangleF(x + 0.5f, cy - kh / 2f + 0.5f, kw - 1, kh - 1);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Theme.Stroke(g, Theme.Edge, r, P(4));
         g.SmoothingMode = SmoothingMode.None;
-        TextRenderer.DrawText(g, key, fKey, Rectangle.Round(r), Theme.Dim, Theme.Card, One | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        TextRenderer.DrawText(g, key, fKey, Rectangle.Round(r), Theme.Dim, back, One | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 
     Row? Hit(Point p) => Sections.SelectMany(s => s.Rows).FirstOrDefault(r => r.Shown && r.Bounds.Contains(p));
+    static bool Clickable(Row? r) => r != null && (r.Expander || r.Editor is Toggle { Enabled: true });
+
+    readonly Dictionary<Row, Tween> tints = [];
+    Row? hot;
+    // Only rows a click acts on (switch rows, the expander) light up; the switch itself gets the same hover
+    void SetHot(Row? r)
+    {
+        if (!Clickable(r)) r = null;
+        if (r == hot) return;
+        if (hot != null) { tints[hot].To(0); (hot.Editor as Toggle)?.Hot(false); }
+        hot = r;
+        if (r == null) return;
+        if (!tints.TryGetValue(r, out var t)) { var row = r; tints[r] = t = new Tween(() => Invalidate(row.Bounds, true), 120); }
+        t.To(1); (r.Editor as Toggle)?.Hot(true);
+    }
+    void HotFromCursor() => SetHot(IsHandleCreated ? Hit(PointToClient(Cursor.Position)) : null);
+    protected override void OnControlAdded(ControlEventArgs e)
+    {
+        e.Control!.MouseEnter += (_, _) => HotFromCursor();
+        e.Control.MouseLeave += (_, _) => HotFromCursor();
+        base.OnControlAdded(e);
+    }
+    protected override void OnMouseLeave(EventArgs e) { HotFromCursor(); base.OnMouseLeave(e); }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         var r = Hit(e.Location);
-        Cursor = r != null && (r.Expander || r.Editor is Toggle { Enabled: true }) ? Cursors.Hand : Cursors.Default;
+        Cursor = Clickable(r) ? Cursors.Hand : Cursors.Default;
+        SetHot(r);
         base.OnMouseMove(e);
     }
     // Clicking anywhere on a switch row flips the switch; clicking the expander shows or hides the advanced rows
     protected override void OnMouseClick(MouseEventArgs e)
     {
         var r = Hit(e.Location);
-        if (r?.Expander == true) { ShowAdvanced = !ShowAdvanced; Relayout?.Invoke(); Invalidate(); }
+        if (r?.Expander == true) { ShowAdvanced = !ShowAdvanced; SetHot(null); Relayout?.Invoke(); Invalidate(); HotFromCursor(); }
         else if (r?.Editor is Toggle { Enabled: true } t) { t.Focus(); t.Checked = !t.Checked; }
         base.OnMouseClick(e);
     }

@@ -185,9 +185,9 @@ static class Looks
     ];
     public const float DefaultAmount = 0.5f;
 
-    // .cube files: a "luts" folder next to the exe, then %APPDATA%\ElgatoPreview\luts
+    // .cube files: a "luts" folder next to the exe, then %APPDATA%\Nitid\luts
     public static string[] LutDirs() => [Path.Combine(AppContext.BaseDirectory, "luts"),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "luts")];
+        Path.Combine(AppData.Dir, "luts")];
     public static string[] LutFiles()
     {
         var list = new List<string>();

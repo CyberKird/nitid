@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Vortice.MediaFoundation;
 
-// Elgato HD60 S low-latency preview. Right click = menu, F2 = settings. Keys: F fullscreen, L 1080p window for
+// Nitid: low-latency capture card preview (Elgato HD60 S and other UVC cards). Right click = menu, F2 = settings. Keys: F fullscreen, L 1080p window for
 // Lossless Scaling, V vsync, S scaler (FSR 1 / AI 2x / bicubic / pixel-exact / bilinear), R FSR sharpening, U looks, I stats, T always on top,
 // G frame generation (RIFE), O output rate 60/90/120, P frame generation test mode (score), A auto (frame generation and rate
 // picked live), H steady HUD, Esc quit.
@@ -58,23 +58,25 @@ sealed class PreviewForm : Form
 {
     static readonly Guid LowLatencyKey = new("9C27891A-ED7A-40e1-88E8-B22727A024EE");
     static readonly Guid Yuy2 = new("32595559-0000-0010-8000-00AA00389B71");
-    const string Title = "Elgato Preview";
+    const string Title = "Nitid";
     readonly Settings cfg = Settings.Load();
     readonly Renderer renderer;
     readonly Thread thread;
-    readonly Hud hud = new();
-    readonly ContextMenuStrip menu = new();
+    readonly AppMenu menu;
     readonly System.Windows.Forms.Timer idle = new() { Interval = 1500 };
     readonly Cursor blank;
     SettingsForm? settings;
     volatile bool running = true, restart;
-    volatile string status = "Starting...";
+    volatile string status = "Starting Nitid\nOpening the capture card.";
+    volatile string statusDetail = ""; // technical part of the status, shown with the stats (I)
+    volatile bool statusHelp; // a problem the user can act on: the card also says where the settings and the menu are
+    string tip = Settings.FirstRun ? "Welcome to Nitid\nRight-click for the menu  ·  F2 settings  ·  F fullscreen  ·  Esc quit" : "";
     volatile string statsText = "";
     volatile string[] devices = [];
     volatile Fmt[] formats = [];
     FrameGen? fg; // created on the capture thread the first time frame generation is on
     FgLive? live;
-    static readonly string TestLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "fg-test.log");
+    static readonly string TestLog = Path.Combine(AppData.Dir, "fg-test.log");
     bool fgFailed;
     string fgNote = "";
 
@@ -95,15 +97,9 @@ sealed class PreviewForm : Form
         KeyPreview = true;
         SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint, true);
         using (var bmp = new Bitmap(32, 32)) blank = new Cursor(bmp.GetHicon());
-        hud.Owner = this;
-
-        menu.Renderer = new ToolStripProfessionalRenderer(new DarkColors());
-        menu.BackColor = Color.FromArgb(28, 28, 30);
-        menu.ForeColor = Color.White;
-        menu.Font = new Font("Segoe UI", 10f);
-        menu.Opening += (_, _) => BuildMenu();
-        ContextMenuStrip = menu;
-        idle.Tick += (_, _) => { idle.Stop(); if (!menu.Visible) Cursor = blank; };
+        menu = new AppMenu(cfg, () => DeviceDpi / 96f, RunKey, Apply, Close);
+        ContextMenuStrip = menu.Strip;
+        idle.Tick += (_, _) => { idle.Stop(); if (!menu.Strip.Visible) Cursor = blank; };
         MouseMove += (_, _) => { Cursor = Cursors.Default; idle.Stop(); idle.Start(); };
         DoubleClick += (_, _) => { if (MaskEditor.Editing) return; cfg.Fullscreen = !cfg.Fullscreen; Apply(false, true); };
 
@@ -182,58 +178,31 @@ sealed class PreviewForm : Form
         settings.Show(this);
     }
 
+    // What the picture shows on top: the mask editor's hint, else a problem/status card in the middle (with how to fix it,
+    // and its technical detail when stats are on), else the first-run tip, else the stats. Rasterised only when it changes.
+    string shownOverlay = "";
     void UpdateHud()
     {
         if (!IsHandleCreated || !Visible) return;
-        renderer.SetOverlay(MaskEditor.Hint ?? (status != "" ? status : cfg.Stats ? statsText : ""), DeviceDpi / 96f); // drawn in the picture: a window on top would stop FreeSync
+        string text; bool center = false;
+        if (MaskEditor.Hint is { } mask) text = mask;
+        else if (status != "")
+        {
+            center = true;
+            string detail = statusDetail;
+            text = status + (detail == "" ? "" : cfg.Stats ? "\n\n" + detail : "\nPress I for details.") + (statusHelp ? "\nF2 settings  ·  right-click for the menu" : "");
+        }
+        else text = tip != "" ? tip : cfg.Stats ? statsText : "";
+        string key = (center ? "c" : "t") + DeviceDpi + text;
+        if (key != shownOverlay) { shownOverlay = key; renderer.SetOverlay(text, DeviceDpi / 96f, center); } // drawn in the picture: a window on top would stop FreeSync
         Text = status == "" && cfg.Stats && statsText != "" ? $"{Title} - {statsText.Split((char)10)[0]}" : Title; // also readable from the taskbar
     }
 
-    void SetStatus(string s)
+    // s = "Short title\nWhat to do"; detail = the technical part (stats only)
+    void SetStatus(string s, string detail = "", bool help = true)
     {
-        status = s;
+        status = s; statusDetail = detail; statusHelp = help && s != "";
         if (IsHandleCreated && running) BeginInvoke(UpdateHud);
-    }
-
-    ToolStripMenuItem Item(string text, bool check, Action act, string keys = "")
-    {
-        var it = new ToolStripMenuItem(text) { Checked = check, ShortcutKeyDisplayString = keys, ForeColor = Color.White };
-        it.Click += (_, _) => act();
-        return it;
-    }
-
-    void BuildMenu()
-    {
-        menu.Items.Clear();
-        menu.Items.AddRange([
-            new ToolStripMenuItem("GPU: " + Adapters.Current?.Label) { Enabled = false },
-            Item("Settings...", false, OpenSettings, "F2"),
-            new ToolStripSeparator(),
-            Item("Fullscreen (borderless)", cfg.Fullscreen, () => { cfg.Fullscreen = true; Apply(false, true); }, "F"),
-            Item("1080p window for Lossless Scaling", !cfg.Fullscreen, () => { cfg.Fullscreen = false; Apply(false, true); }, "L"),
-            new ToolStripSeparator(),
-            Item("VSync", cfg.Vsync, () => { cfg.Vsync = !cfg.Vsync; Apply(false, false); }, "V"),
-            Item("Scaling: " + ScalerNames[cfg.Scaler], false, CycleScaler, "S"),
-            Item("FSR sharpening: " + Settings.SharpnessNames[Settings.SharpnessIndex(cfg.FsrSharpness)], false, CycleSharpness, "R"),
-            Item("Looks: " + Looks.Label(cfg), cfg.Look != Looks.Off, () => { Looks.Cycle(cfg); Apply(false, false); }, "U"),
-            Item("Sharpen after AI 2x", cfg.CnnSharpen, () => { cfg.CnnSharpen = !cfg.CnnSharpen; Apply(false, false); }),
-            Item("Play capture audio", cfg.Audio, () => { cfg.Audio = !cfg.Audio; Apply(false, false); }),
-            Item("Audio in sync with the picture", cfg.AudioSync, () => { cfg.AudioSync = !cfg.AudioSync; Apply(false, false); }),
-            Item("Skip repeated frames", cfg.SkipDupes, () => { cfg.SkipDupes = !cfg.SkipDupes; Apply(false, false); }, "D"),
-            Item("Frame generation for 30 fps games (RIFE)", cfg.FrameGen, ToggleFg, "G"),
-            Item("Auto (frame generation and rate from what is on screen)", cfg.Auto, ToggleAuto, "A"),
-            Item($"Frame generation output: {cfg.OutputRate} fps", false, CycleRate, "O"),
-            Item("Frame generation test mode (score)", cfg.FgTest, ToggleTest, "P"),
-            Item("Pace to the monitor: " + PaceAuto.Names[Math.Clamp(cfg.PaceMode, 0, 2)], false, CyclePace, "K"),
-            Item("Frame generation quality: " + (cfg.FgBestQuality ? "best" : "fast"), cfg.FgBestQuality, () => { cfg.FgBestQuality = !cfg.FgBestQuality; Apply(false, false); }),
-            Item("Frame generation low lag (predicts ahead, ~25 ms less delay, some artifacts)", cfg.FgLowLag, () => { cfg.FgLowLag = !cfg.FgLowLag; Apply(false, false); }, "X"),
-            Item("Steady HUD (frame generation)", cfg.SteadyHud, () => { cfg.SteadyHud = !cfg.SteadyHud; Apply(false, false); }, "H"),
-            Item(Adapters.Current?.Vendor == GpuVendor.Amd ? "Exclusive fullscreen (AMD AFMF)" : $"Exclusive fullscreen (only AMD AFMF needs it; {Adapters.Current?.VendorName})", cfg.Exclusive,() => { cfg.Exclusive = !cfg.Exclusive; Apply(false, false); }, "E"),
-            Item("Show stats", cfg.Stats, () => { cfg.Stats = !cfg.Stats; Apply(false, false); }, "I"),
-            Item("Always on top", cfg.TopMost, () => { cfg.TopMost = !cfg.TopMost; Apply(false, false); }, "T"),
-            new ToolStripSeparator(),
-            Item("Quit", false, Close, "Esc"),
-        ]);
     }
 
     protected override void OnShown(EventArgs e)
@@ -241,6 +210,10 @@ sealed class PreviewForm : Form
         base.OnShown(e);
         TopMost = true; TopMost = cfg.TopMost; Activate(); // a freshly started process may not get foreground rights
         UpdateHud();
+        if (tip == "") return;
+        var t = new System.Windows.Forms.Timer { Interval = 12000 }; // the welcome tip stays a while, then goes for good
+        t.Tick += (_, _) => { t.Stop(); t.Dispose(); tip = ""; UpdateHud(); };
+        t.Start();
     }
     // Exclusive fullscreen is dropped whenever the window loses focus (menus, settings, Alt+Tab) and restored on return
     protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); if (renderer != null) renderer.Exclusive = false; }
@@ -253,7 +226,10 @@ sealed class PreviewForm : Form
 
     protected override void OnPaintBackground(PaintEventArgs e) { }
 
-    protected override bool ProcessCmdKey(ref Message msg, Keys key)
+    protected override bool ProcessCmdKey(ref Message msg, Keys key) => RunKey(key) || base.ProcessCmdKey(ref msg, key);
+
+    // Every keyboard shortcut; the right-click menu runs its items through here too (AppMenu)
+    bool RunKey(Keys key)
     {
         switch (key)
         {
@@ -279,7 +255,7 @@ sealed class PreviewForm : Form
             case Keys.T: cfg.TopMost = !cfg.TopMost; Apply(false, false); return true;
             case Keys.X: cfg.FgLowLag = !cfg.FgLowLag; Apply(false, false); return true;
         }
-        return base.ProcessCmdKey(ref msg, key);
+        return false;
     }
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
@@ -308,7 +284,11 @@ sealed class PreviewForm : Form
         while (running)
         {
             try { lock (renderer.Gate) renderer.Black(); RunDevice(); }
-            catch (Exception ex) { SetStatus(formats.Length == 0 ? ex.Message : $"{ex.Message}{Environment.NewLine}Device formats: {string.Join(" | ", formats.Select(f => f.Label))}"); }
+            catch (Exception ex)
+            {
+                var p = CaptureProblem.From(ex);
+                SetStatus(p.Message, formats.Length == 0 ? p.Detail : $"{p.Detail}\nDevice formats: {string.Join(" | ", formats.Select(f => f.Label))}");
+            }
             if (!restart) Thread.Sleep(1000);
         }
     }
@@ -337,8 +317,9 @@ sealed class PreviewForm : Form
                 idx = g; cfg.Device = names[g]; cfg.Save();
             }
             if (idx < 0)
-                throw new InvalidOperationException($"No capture device matching '{cfg.Device}'.\nAvailable: {(names.Length == 0 ? "none" : string.Join(", ", names))}\n"
-                    + "If the Elgato is plugged in, check Device Manager (it needs the Elgato driver) and try a USB 3 port.\nF2 = settings.");
+                throw names.Length == 0
+                    ? new CaptureProblem("No capture card found\nPlug it into a USB 3 port. If it is plugged in, install the Elgato driver (Device Manager shows it under Cameras or Sound, video and game controllers). Nitid keeps looking.", "No video capture devices.")
+                    : new CaptureProblem("Choose your capture card\nPress F2 and pick it under Capture device.", $"Saved device: '{cfg.Device}'. Available: {string.Join(", ", names)}");
             source = found[idx].ActivateObject<IMFMediaSource>(); CaptureWatchdog.Opened(source); // reopens the device if no sample comes for 3 s
         }
         finally { foreach (var d in found) d.Dispose(); }
@@ -367,13 +348,13 @@ sealed class PreviewForm : Form
                 bool common = new[] { 23.976, 24, 25, 29.97, 30, 50, 59.94, 60 }.Any(r => Math.Abs(fps - r) < 0.1);
                 all.Add((new Fmt(label, label), t, score, common));
             }
-            if (all.Count == 0) throw new InvalidOperationException("The device reports no video formats.");
+            if (all.Count == 0) throw new CaptureProblem("The capture card reports no video formats\nUnplug it and plug it back in.", "GetNativeMediaType returned nothing.");
             formats = all.Where(a => a.common).Select(a => a.f).DistinctBy(f => f.Key).ToArray();
             var pick = all.FirstOrDefault(a => a.f.Key == cfg.VideoFormat);
             if (pick.t == null) pick = all.OrderByDescending(a => a.score).First();
             var best = pick.t;
             try { reader.SetCurrentMediaType(Video, best); }
-            catch (Exception ex) { throw new InvalidOperationException($"{ex.Message.Split((char)10)[0]}{Environment.NewLine}format: {pick.f.Label}{Environment.NewLine}all: {string.Join(" | ", all.Select(a => a.f.Label))}"); }
+            catch (Exception ex) { throw new CaptureProblem("The capture card refused this video format\nPress F2 and set Video format to Auto.", $"{ex.Message.Split((char)10)[0]}\nformat: {pick.f.Label}\nall: {string.Join(" | ", all.Select(a => a.f.Label))}"); }
             ulong size = best.GetUInt64(MediaTypeAttributeKeys.FrameSize);
             var native = best.GetGUID(MediaTypeAttributeKeys.Subtype);
             bool yuy2 = native == Yuy2; // read packed YUY2 straight in the shader: no converter MFT, one copy less
@@ -387,7 +368,7 @@ sealed class PreviewForm : Form
             }
             foreach (var a in all) a.t.Dispose();
             int fw = (int)(size >> 32), fh = (int)(size & 0xFFFFFFFF);
-            SetStatus("Waiting for signal...");
+            SetStatus("Waiting for a signal\nIf this stays, turn on the console and check that its HDMI cable goes into the card's HDMI IN.");
 
             var sw = Stopwatch.StartNew();
             long last = Stopwatch.GetTimestamp(), worst = 0, appWorst = 0;
@@ -411,9 +392,9 @@ sealed class PreviewForm : Form
                 bool wantFg = (cfg.Auto || cfg.FrameGen || cfg.FgTest) && fw == 1920 && fh == 1080;
                 if (wantFg && fg == null && !fgFailed)
                 {
-                    SetStatus("Loading frame generation...");
+                    SetStatus("Starting frame generation\nThis takes a few seconds.", help: false);
                     try { fg = new FrameGen(renderer.AdapterIndex()); fgNote = "RIFE 4.22 lite on " + Adapters.Current?.Label; live = new FgLive(renderer, fg, TestLog); }
-                    catch (Exception ex) { fgFailed = true; fgNote = $"frame generation failed on {Adapters.Current?.Name} (update the graphics driver; run ElgatoPreview.exe --gpucheck): " + ex.Message.Split((char)10)[0]; }
+                    catch (Exception ex) { fgFailed = true; fgNote = $"frame generation failed on {Adapters.Current?.Name} (update the graphics driver; run Nitid.exe --gpucheck): " + ex.Message.Split((char)10)[0]; }
                     SetStatus("");
                 }
                 if (!wantFg || live == null)
@@ -444,7 +425,7 @@ sealed class PreviewForm : Form
             while (running && !restart)
             {
                 using var sample = reader.ReadSample(Video, 0, out _, out var flags, out _); CaptureWatchdog.Sample();
-                if ((flags & (SourceReaderFlag.EndOfStream | SourceReaderFlag.Error)) != 0) throw new InvalidOperationException("Device lost, reconnecting...");
+                if ((flags & (SourceReaderFlag.EndOfStream | SourceReaderFlag.Error)) != 0) throw new CaptureProblem("Capture card disconnected\nReconnecting. If this stays, check the USB cable.", $"ReadSample flags: {flags}");
                 if (sample == null) continue;
                 long t0 = Stopwatch.GetTimestamp();
                 long age = MediaFactory.MFGetSystemTime() - sample.SampleTime;

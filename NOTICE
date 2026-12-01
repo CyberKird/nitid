@@ -1,4 +1,4 @@
-ElgatoPreview includes third-party code:
+Nitid includes third-party code:
 
 AMD FidelityFX Super Resolution 1 (FSR 1), files fsr/ffx_a.h and fsr/ffx_fsr1.h
 Source: https://github.com/GPUOpen-Effects/FidelityFX-FSR (v1.20210629)

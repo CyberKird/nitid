@@ -5,7 +5,7 @@ using System.Text;
 // window. Finds the graphics card (any maker), starts Direct3D 11 + DirectML + the RIFE model on it, makes an in-between frame of a
 // synthetic pan and compares it with the true middle frame (so the whole GPU data path is checked, not only that nothing crashed),
 // then times 1, 2 and 3 in-between frames per 30 fps source frame (what 60, 90 and 120 fps output need).
-// The exe is a Windows app with no console, so the report goes to %APPDATA%\ElgatoPreview\gpucheck.txt and a message box (unless --nobox).
+// The exe is a Windows app with no console, so the report goes to %APPDATA%\Nitid\gpucheck.txt and a message box (unless --nobox).
 static partial class FgHarness
 {
     // 1920x1080 YUY2 test picture shifted `shift` px to the right: smooth waves + a 40 px checker + 8 px speckle, with colour
@@ -42,7 +42,7 @@ static partial class FgHarness
         Form? form = null; Renderer? r = null; FrameGen? fg = null;
         try
         {
-            Say($"ElgatoPreview GPU check, {DateTime.Now:yyyy-MM-dd HH:mm}");
+            Say($"Nitid GPU check, {DateTime.Now:yyyy-MM-dd HH:mm}");
             Say("graphics adapters:");
             foreach (var g in Adapters.List())
                 Say($"  [{g.Index}] {g.Name} | {g.VendorName} | {g.VramBytes / 1048576} MB{(g.Software ? " | software" : "")}{(g.Usable ? "" : " | skipped")}");
@@ -96,9 +96,9 @@ static partial class FgHarness
             ? $"PASS: {label} runs frame generation, up to {maxFps} fps output."
             : $"FAIL on {label}: send gpucheck.txt (details below). Update the graphics driver and run this again.";
         Say(verdict);
-        string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "gpucheck.txt");
+        string path = Path.Combine(AppData.Dir, "gpucheck.txt");
         try { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, sb.ToString()); } catch { }
-        if (!nobox) MessageBox.Show(verdict + "\n\nReport: " + path, "ElgatoPreview GPU check");
+        if (!nobox) MessageBox.Show(verdict + "\n\nReport: " + path, "Nitid GPU check");
         return bad == 0 ? 0 : 1;
     }
 }

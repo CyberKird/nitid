@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <AssemblyName>ElgatoPreview</AssemblyName>
+    <AssemblyName>Nitid</AssemblyName>
     <TieredPGO>false</TieredPGO>
     <TieredCompilation>false</TieredCompilation>
     <ServerGarbageCollector>false</ServerGarbageCollector>

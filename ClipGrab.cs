@@ -1,5 +1,5 @@
 // F9: saves the last 32 real (new) frames from the card, about one second of a 30 fps game, as raw YUY2 1920x1080 in
-// %APPDATA%\ElgatoPreview\clips\clip_<time>.yuv (frames in order), so frame generation can be tuned on real footage.
+// %APPDATA%\Nitid\clips\clip_<time>.yuv (frames in order), so frame generation can be tuned on real footage.
 static class ClipGrab
 {
     const int N = 32;
@@ -32,7 +32,7 @@ static class ClipGrab
         {
             try
             {
-                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElgatoPreview", "clips");
+                string dir = Path.Combine(AppData.Dir, "clips");
                 Directory.CreateDirectory(dir);
                 string path = Path.Combine(dir, $"clip_{DateTime.Now:yyyyMMdd_HHmmss}.yuv");
                 using var f = File.Create(path);

@@ -1,6 +1,7 @@
-// Settings window (F2): every change applies immediately and is saved by apply(...). Two columns of titled cards; every
-// setting has a short title, its preview key and a one-line plain explanation. Keys pressed in the preview while this
-// window is open show up within a second (Sync). Layout is computed for the monitor's DPI (SettingsPage).
+// Settings window (F2): every change applies immediately and is saved by apply(...). Three columns of titled cards; every
+// setting has a short title, its preview key and a plain explanation. Keys pressed in the preview while this window is
+// open show up within a second (Sync, which repaints only when a setting really changed). Layout is computed for the
+// monitor's DPI (SettingsPage). Opens with a short fade and slide (Anim, UI thread only).
 sealed class SettingsForm : Form
 {
     readonly Settings cfg;
@@ -26,7 +27,7 @@ sealed class SettingsForm : Form
     public SettingsForm(Settings cfg, Func<string[]> devices, Func<Fmt[]> formats, Action<bool, bool> apply, float forcedScale = 0)
     {
         this.cfg = cfg; this.devices = devices; this.formats = formats; this.apply = apply; this.forcedScale = forcedScale;
-        Text = "Elgato Preview - Settings";
+        Text = "Nitid settings";
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         BackColor = Theme.Bg; ForeColor = Theme.Text;
         FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = MinimizeBox = false;
@@ -60,13 +61,13 @@ sealed class SettingsForm : Form
         var gpu = Adapters.Current;
         bool amd = gpu == null || gpu.Vendor == GpuVendor.Amd;
         page.Heading = "Settings";
-        page.Sub = gpu == null ? "Elgato Preview" : "Elgato Preview  \u00b7  " + gpu.Label;
+        page.Sub = gpu == null ? "Nitid" : "Nitid  \u00b7  " + gpu.Label;
         page.Sections.AddRange([
             new Section("Capture", 0, [
                 new Row("Capture device", cbDevice, "The card to show. Changing it restarts the capture."),
                 new Row("Video format", cbFormat, "Change it only if the picture looks wrong."),
                 new Row("Monitor", cbMonitor, "Where the fullscreen preview opens."),
-                new Row("Window mode", cbMode, "", "F / L"),
+                new Row("Window mode", cbMode, "Double-click the preview to switch.", "F / L"),
             ]),
             new Section("Picture", 1, [
                 new Row("Scaling", cbScale, "", "S"),
@@ -76,38 +77,38 @@ sealed class SettingsForm : Form
                 new Row("Reduce capture noise", Tog(() => cfg.Denoise, v => cfg.Denoise = v), "Calms the card's faint flicker in still areas. Anything that moves passes untouched. On by default."),
                 new Row("Look", cbLook, "", "U"),
                 new Row("Look intensity", tbLook, "How strong the look is. Has no effect when the look is Off."),
-                new Row("LUT file", cbLut, @"Used by the LUT look. Put .cube files in %APPDATA%\ElgatoPreview\luts."),
+                new Row("LUT file", cbLut, @"Used by the LUT look. Put .cube files in %APPDATA%\Nitid\luts."),
             ]),
             new Section("Frame generation", 2, [
-                new Row("Auto", Tog(() => cfg.Auto, v => cfg.SetAuto(v)), "Turns frame generation on or off and picks the output rate from what is on screen. Turning it on also sets FSR 1, VSync off and pacing Auto.", "A"),
-                new Row("Frame generation", Tog(() => cfg.FrameGen, v => { cfg.FrameGen = v; cfg.Auto = false; }), "RIFE in-between frames for 30 fps games. Changing it or the output rate by hand turns Auto off.", "G"),
+                new Row("Auto", Tog(() => cfg.Auto, v => cfg.SetAuto(v)), "Recommended. Turns frame generation on or off and picks the output rate from what is on screen. Turning it on also sets FSR 1, VSync off and pacing Auto.", "A"),
+                new Row("Frame generation", Tog(() => cfg.FrameGen, v => { cfg.FrameGen = v; cfg.Auto = false; }), "In-between frames (RIFE) for 30 fps games. Changing it or the output rate by hand turns Auto off.", "G"),
                 new Row("Output rate", cbRate, "", "O"),
-                new Row("Pace to the monitor", cbPace, "", "K"),
-                new Row("Test mode", Tog(() => cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }), "Shows a 60 fps source as 30 plus generated frames and scores them against the real ones. Turns Auto off.", "P"),
-                new Row("Masks", Tog(() => cfg.FgMasksOn, v => cfg.FgMasksOn = v), "Areas that show the real frame instead of a generated one (minimap, subtitles). Press M on the preview to draw them, right-click one to remove it.", "M"),
+                new Row("Masks", Tog(() => cfg.FgMasksOn, v => cfg.FgMasksOn = v), "Areas that always show the real frame (minimap, subtitles). Press M on the preview to draw them, right-click one to remove it.", "M"),
                 new Row("Advanced", null) { Expander = true },
-                new Row("Low lag", Tog(() => cfg.FgLowLag, v => cfg.FgLowLag = v), "Predicts ahead instead of waiting for the next real frame (X). About 25 ms less delay, artifacts on sudden moves.") { Advanced = true },
+                new Row("Pace to the monitor", cbPace, "", "K") { Advanced = true },
+                new Row("Low lag", Tog(() => cfg.FgLowLag, v => cfg.FgLowLag = v), "Predicts ahead instead of waiting for the next real frame. About 25 ms less delay, artifacts on sudden moves.", "X") { Advanced = true },
                 new Row("Best quality", Tog(() => cfg.FgBestQuality, v => cfg.FgBestQuality = v), "Runs the model for every generated frame. May wobble at edges, uses more GPU. Off: fast, one run per real pair.") { Advanced = true },
                 new Row("Steady HUD", Tog(() => cfg.SteadyHud, v => cfg.SteadyHud = v), "Keeps pixels that did not change between real frames. Off scored better in tests.", "H") { Advanced = true },
+                new Row("Test mode", Tog(() => cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }), "For testing: shows a 60 fps source as 30 plus generated frames and scores them against the real ones. Turns Auto off.", "P") { Advanced = true },
             ]),
             new Section("Audio", 0, [
-                new Row("Play capture audio", Tog(() => cfg.Audio, v => cfg.Audio = v), "Plays the card's sound from this app. Off by default."),
+                new Row("Play capture audio", Tog(() => cfg.Audio, v => cfg.Audio = v), "Plays the card's sound through Nitid. Off by default: turn it on if you hear nothing."),
                 new Row("Keep in sync", Tog(() => cfg.AudioSync, v => cfg.AudioSync = v), "Delays the sound by the measured video delay so it matches the picture."),
-                new Row("Sync offset", tbOffset, "Fine tuning on top of the measured delay. Plus plays the sound later."),
+                new Row("Sync offset", tbOffset, "Fine tuning on top of the measured delay. A positive value plays the sound later."),
                 new Row("Input", cbAIn, "The capture card's audio device."),
                 new Row("Output", cbAOut, "Where the sound plays."),
             ]),
-            new Section("Display", 1, [
+            new Section("Display", -1, [
                 new Row("VSync", Tog(() => cfg.Vsync, v => cfg.Vsync = v), "Off gives the lowest delay but may tear.", "V"),
                 new Row("Exclusive fullscreen", Tog(() => cfg.Exclusive, v => cfg.Exclusive = v),
                     amd ? "Needed only for AMD Fluid Motion Frames. Off by default." : $"Only AMD Fluid Motion Frames needs it. Leave it off on {gpu!.VendorName}.", "E"),
                 new Row("Skip repeated frames", Tog(() => cfg.SkipDupes, v => cfg.SkipDupes = v), "The window follows the game's real frame rate. Useful for Lossless Scaling.", "D"),
-                new Row("Stats overlay", Tog(() => cfg.Stats, v => cfg.Stats = v), "Live numbers in the top left corner of the preview.", "I"),
-                new Row("Match refresh", Tog(() => cfg.MatchRefresh, v => cfg.MatchRefresh = v), "Fullscreen, sets the monitor to a multiple of the frame rate (144 Hz becomes 120 Hz: 120 fps, or a 30 fps game without frame generation) so every frame shows equally long, FreeSync or not. Back to normal when the app closes."),
+                new Row("Show stats", Tog(() => cfg.Stats, v => cfg.Stats = v), "Live numbers in the top-left corner of the preview, and the details when something goes wrong.", "I"),
+                new Row("Match refresh", Tog(() => cfg.MatchRefresh, v => cfg.MatchRefresh = v), "In fullscreen, sets the monitor to a multiple of the frame rate (144 Hz becomes 120 Hz) so every frame shows equally long, with or without FreeSync. Restored when Nitid closes."),
                 new Row("Always on top", Tog(() => cfg.TopMost, v => cfg.TopMost = v, layout: true), "Keeps the preview above other windows.", "T"),
             ]),
         ]);
-        page.ShowAdvanced = cfg.FgBestQuality || cfg.FgLowLag || cfg.SteadyHud; // a non-default advanced choice stays visible
+        page.ShowAdvanced = cfg.FgBestQuality || cfg.FgLowLag || cfg.SteadyHud || cfg.FgTest || cfg.PaceMode != 0; // a non-default advanced choice stays visible
         page.Relayout = () => Relayout(false);
         foreach (var r in page.Sections.SelectMany(s => s.Rows)) if (r.Editor != null) page.Controls.Add(r.Editor);
 
@@ -126,6 +127,7 @@ sealed class SettingsForm : Form
         Sync();
         var ai = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Capture); var ao = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Render);
         cbAIn.Items.AddRange(ai.Select(n => (object)new Opt(n)).ToArray()); cbAIn.SelectedIndex = ai.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(ai, n => n.Contains(cfg.AudioIn, StringComparison.OrdinalIgnoreCase)));
+        if (ai.Length == 0) { cbAIn.Items.Add(new Opt("No audio input found", "Connect the capture card; its audio shows up here.")); cbAIn.SelectedIndex = 0; cbAIn.Enabled = false; } // added before the handler: never saved
         cbAOut.Items.Add(new Opt("Windows default")); cbAOut.Items.AddRange(ao.Select(n => (object)new Opt(n)).ToArray());
         cbAOut.SelectedIndex = cfg.AudioOut == "" ? 0 : Math.Max(0, Array.FindIndex(ao, n => n.Contains(cfg.AudioOut, StringComparison.OrdinalIgnoreCase)) + 1);
         cbAIn.SelectedIndexChanged += (_, _) => { if (cbAIn.SelectedItem is Opt o) { cfg.AudioIn = o.Title; Changed(false, false); } };
@@ -139,7 +141,7 @@ sealed class SettingsForm : Form
         Controls.Add(scroller);
         Controls.Add(footer);
         Relayout(false);
-        refresh.Tick += (_, _) => { Fill(); Sync(); };
+        refresh.Tick += (_, _) => { Fill(); Sync(false); };
         refresh.Start();
     }
 
@@ -152,13 +154,18 @@ sealed class SettingsForm : Form
     }
 
     // A choice was made here: apply + save it, then show its side effects (Auto off, what Auto turns on) right away
-    void Changed(bool restart, bool layout) { apply(restart, layout); Sync(); page.Invalidate(); }
+    void Changed(bool restart, bool layout) { apply(restart, layout); Sync(); }
 
     static readonly int[] Rates = [60, 90, 120];
     static readonly int[] ScaleOrder = [3, 4, 0, 1, 2]; // dropdown order: FSR 1, AI 2x, bicubic, pixel-exact, bilinear
-    // Settings changed by key or menu while this window is open
-    void Sync()
+    // Settings changed by key or menu while this window is open. The timer calls it every second: it only touches the
+    // controls and repaints when the settings differ from the last time.
+    string synced = "";
+    void Sync(bool force = true)
     {
+        string now = System.Text.Json.JsonSerializer.Serialize(cfg);
+        if (!force && now == synced) return;
+        synced = now;
         loading = true;
         foreach (var s in syncs) s();
         if (!cbRate.DroppedDown) cbRate.SelectedIndex = Array.IndexOf(Rates, Settings.ValidRate(cfg.OutputRate));
@@ -182,7 +189,7 @@ sealed class SettingsForm : Form
         seen = key; loading = true;
         cbDevice.Items.Clear(); cbDevice.Items.AddRange(d.Select(n => (object)new Opt(n)).ToArray());
         cbDevice.SelectedIndex = Array.FindIndex(d, n => n.Contains(cfg.Device, StringComparison.OrdinalIgnoreCase));
-        if (d.Length == 0) { cbDevice.Items.Add(new Opt("No device found")); cbDevice.SelectedIndex = 0; }
+        if (d.Length == 0) { cbDevice.Items.Add(new Opt("No capture card found", "Plug it into a USB 3 port. The Elgato HD60 S also needs the Elgato driver.")); cbDevice.SelectedIndex = 0; }
         cbFormat.Items.Clear(); cbFormat.Items.Add(new Opt("Auto", "1080p60 NV12 when the card offers it."));
         cbFormat.Items.AddRange(f.Select(x => (object)new Opt(x.Label)).ToArray());
         cbFormat.SelectedIndex = Array.FindIndex(f, x => x.Key == cfg.VideoFormat) + 1;
@@ -230,7 +237,7 @@ sealed class SettingsForm : Form
     {
         using (var pen = new Pen(Theme.Line)) e.Graphics.DrawLine(pen, 0, 0, footer.Width, 0);
         var r = new Rectangle((int)(36 * scale), 0, close.Left - (int)(52 * scale), footer.Height);
-        TextRenderer.DrawText(e.Graphics, "Changes apply right away and are saved. The letters are the preview's keyboard shortcuts.", footFont, r, Theme.Dim, Theme.Bg, Theme.Line1);
+        TextRenderer.DrawText(e.Graphics, "Changes apply right away and are saved. Letters are keyboard shortcuts in the preview; right-click it for the menu.", footFont, r, Theme.Dim, Theme.Bg, Theme.Line1);
     }
 
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.DarkTitle(Handle); Theme.DarkScrollbars(scroller.Handle); }
@@ -240,8 +247,15 @@ sealed class SettingsForm : Form
         Relayout(true);
         var wa = Screen.FromControl(Owner ?? (Control)this).WorkingArea;
         var anchor = Owner != null && Owner.WindowState != FormWindowState.Minimized ? Owner.Bounds : wa;
-        if (!Preview) Location = new Point(Math.Clamp(anchor.X + (anchor.Width - Width) / 2, wa.X, Math.Max(wa.X, wa.Right - Width)), Math.Clamp(anchor.Y + (anchor.Height - Height) / 2, wa.Y, Math.Max(wa.Y, wa.Bottom - Height)));
+        if (Preview) return;
+        Location = new Point(Math.Clamp(anchor.X + (anchor.Width - Width) / 2, wa.X, Math.Max(wa.X, wa.Right - Width)), Math.Clamp(anchor.Y + (anchor.Height - Height) / 2, wa.Y, Math.Max(wa.Y, wa.Bottom - Height)));
+        // fade in while rising a few pixels into place; ends fully opaque
+        int top = Top, rise = (int)(12 * scale);
+        Opacity = 0; Top = top + rise;
+        appear = new Tween(() => { if (IsDisposed) return; float t = appear!.Eased; Opacity = t >= 1 ? 1 : t; Top = top + (int)Math.Round(rise * (1 - t)); }, 170);
     }
+    Tween? appear;
+    protected override void OnShown(EventArgs e) { base.OnShown(e); appear?.To(1); }
     protected override void OnDpiChanged(DpiChangedEventArgs e) { base.OnDpiChanged(e); if (forcedScale <= 0) Relayout(true); }
     protected override bool ShowWithoutActivation => Preview;
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)

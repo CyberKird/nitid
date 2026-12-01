@@ -11,7 +11,7 @@ static class SingleInstance
 
     public static bool Claim()
     {
-        mutex = new Mutex(true, @"Local\ElgatoPreview.SingleInstance", out bool first);
+        mutex = new Mutex(true, @"Local\Nitid.SingleInstance", out bool first);
         if (first) return true;
         var me = Process.GetCurrentProcess();
         foreach (var p in Process.GetProcessesByName(me.ProcessName))
