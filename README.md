@@ -8,9 +8,9 @@ Unofficial. Not affiliated with or endorsed by Elgato or Corsair.
 
 ## Download
 
-Releases are on the [releases page](https://github.com/CyberKird/nitid/releases). The newest release there (0.2.0) is still the build from before the rename and starts as `ElgatoPreview.exe`; a Nitid release follows. Until then, build from source (below). No installer and no .NET runtime are needed for a release build. Keep the `models` folder next to the exe (only frame generation uses it). You still need the Elgato driver for your card.
+Get `Nitid-win-x64.zip` from the [latest release](https://github.com/CyberKird/nitid/releases/latest), unzip it anywhere and run `Nitid.exe`. No installer and no .NET needed. Keep the `models` folder next to the exe (only frame generation uses it). You still need the Elgato driver for your card.
 
-Windows may show a SmartScreen warning because the exe is not code-signed.
+Windows may show a SmartScreen warning because the exe is not code-signed. The release has a `.sha256` file to check the download.
 
 Tested with the HD60 S. Cards that appear as a normal Windows camera, like the 4K S, should work, but I have not tried them.
 
