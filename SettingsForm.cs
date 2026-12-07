@@ -324,6 +324,7 @@ sealed class SettingsForm : Form
         }
         refresh.Start();
         Show(Owner);
+        appear?.To(1); // Shown fires only for the very first show of a window, so the fade is started here as well
     }
     Tween? appear;
     protected override void OnShown(EventArgs e) { base.OnShown(e); appear?.To(1); }
