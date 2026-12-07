@@ -156,6 +156,7 @@ sealed class PreviewForm : Form
 
     // Reopen the audio bridge only when its settings changed; starts off the UI thread, failure only shows in the stats
     AudioBridge? audio;
+    long firstFrameTick; // TickCount64 of the first video frame of this run, 0 until one arrived
     string audioKey = "", audioNote = "audio off";
     readonly object audioLock = new();
     void RestartAudio()
@@ -165,6 +166,10 @@ sealed class PreviewForm : Form
         audioKey = key;
         Task.Run(() =>
         {
+            // The card's driver serves video and audio from the same device: open the audio stream only once the video has
+            // been arriving steadily for 6 s (at most 30 s), never in parallel with the video stream opening
+            if (key != "")
+                for (int i = 0; i < 150 && (Volatile.Read(ref firstFrameTick) == 0 || Environment.TickCount64 - Volatile.Read(ref firstFrameTick) < 6000); i++) Thread.Sleep(200);
             lock (audioLock)
             {
                 audio?.Dispose(); audio = null; audioNote = "audio off";
@@ -265,6 +270,7 @@ sealed class PreviewForm : Form
     {
         running = false;
         lock (audioLock) audio?.Dispose();
+        Thread.Sleep(500); // let the card's audio stream settle before the video stream is torn down
         thread.Join(1500);
         live?.Dispose();
         base.OnFormClosing(e);
@@ -440,6 +446,7 @@ sealed class PreviewForm : Form
                 using var sample = reader.ReadSample(Video, 0, out _, out var flags, out _); CaptureWatchdog.Sample();
                 if ((flags & (SourceReaderFlag.EndOfStream | SourceReaderFlag.Error)) != 0) throw new CaptureProblem("Capture card disconnected\nReconnecting. If this stays, check the USB cable.", $"ReadSample flags: {flags}");
                 if (sample == null) continue;
+                if (Volatile.Read(ref firstFrameTick) == 0) Volatile.Write(ref firstFrameTick, Environment.TickCount64);
                 long t0 = Stopwatch.GetTimestamp();
                 long age = MediaFactory.MFGetSystemTime() - sample.SampleTime;
                 if (age is > 0 and < 5_000_000) { ageSum += age / 10000.0; ages++; }

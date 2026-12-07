@@ -63,8 +63,9 @@ sealed class AudioBridge : IDisposable
 
     public void Dispose()
     {
-        try { cap.StopRecording(); } catch { }
         try { output.Stop(); } catch { }
+        try { cap.StopRecording(); } catch { }
+        Thread.Sleep(200); // give the driver's in-flight audio transfers time to complete before the stream is released
         cap.Dispose(); output.Dispose(); inDev.Dispose(); outDev.Dispose();
     }
 }
