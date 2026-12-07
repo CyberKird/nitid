@@ -53,7 +53,7 @@ sealed class SettingsForm : Form
             new Opt("Off", "No processing in the reader. Try it for less work per frame; if the picture breaks, go back to Default."),
             new Opt("Advanced", "Lets the reader convert, resize and retime frames itself. For testing only, usually slower.")]);
         cbLook.Items.AddRange(Looks.Descriptions.Select(d => (object)Opt.Split(d)).ToArray());
-        var luts = Looks.LutFiles();
+        luts = Looks.LutFiles();
         if (luts.Length == 0) { cbLut.Items.Add(new Opt("No .cube files found")); cbLut.Enabled = false; }
         else cbLut.Items.AddRange(luts.Select(n => (object)new Opt(n)).ToArray());
         cbLut.SelectedIndex = Math.Max(0, Array.FindIndex(luts, n => n.Equals(cfg.LookLut, StringComparison.OrdinalIgnoreCase)));
@@ -312,6 +312,7 @@ sealed class SettingsForm : Form
     public void Reveal()
     {
         if (Visible) { Activate(); return; }
+        RefreshLuts();
         Fill(); Sync();
         _ = Handle;
         Relayout(false);
@@ -327,6 +328,19 @@ sealed class SettingsForm : Form
         appear?.To(1); // Shown fires only for the very first show of a window, so the fade is started here as well
     }
     Tween? appear;
+    string[] luts = [];
+    // The window is built once at start, so files dropped into the luts folder later are picked up here, on every F2
+    void RefreshLuts()
+    {
+        var now = Looks.LutFiles();
+        if (now.SequenceEqual(luts)) return;
+        luts = now; loading = true;
+        cbLut.Items.Clear(); cbLut.Enabled = true;
+        if (luts.Length == 0) { cbLut.Items.Add(new Opt("No .cube files found")); cbLut.Enabled = false; }
+        else cbLut.Items.AddRange(luts.Select(n => (object)new Opt(n)).ToArray());
+        cbLut.SelectedIndex = Math.Max(0, Array.FindIndex(luts, n => n.Equals(cfg.LookLut, StringComparison.OrdinalIgnoreCase)));
+        loading = false;
+    }
     protected override void OnShown(EventArgs e) { base.OnShown(e); appear?.To(1); }
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
