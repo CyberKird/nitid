@@ -3,12 +3,15 @@
 // output cadence stays even. Images are ring numbers (see Renderer.Ring): a slot is busy until its present is done.
 sealed class FgPresenter : IDisposable
 {
-    readonly record struct Item(double At, int Image, double MaxLate, bool AfterGap, long Epoch);
+    readonly record struct Item(double At, int Image, double MaxLate, bool AfterGap, long Epoch, long Src, float T, double GenStart, double GenReady);
     readonly Action<int> prepare;   // draw the image into the back buffer (ahead of time)
     readonly Action flip;           // present it (at the exact time)
     public double PrepareMs = 1.5;  // how long before its time an image is drawn
     readonly Func<(uint count, double ms)?>? shown; // driver report of the last displayed present, if any
     readonly Func<uint>? presentCount;
+    readonly Func<double>? waitFrame; // waitable swap chain: blocks until Windows can take a frame, returns ms waited (null = off)
+    public long CurSeq; // number of the frame being drawn now (the latency marker shows it)
+    long seq;
     readonly object lk = new();
     readonly Queue<Item> q = new();
     readonly int[] busy;
@@ -26,19 +29,20 @@ sealed class FgPresenter : IDisposable
     public int Presented, Overdue, Dropped;
     public double LastAt = double.NegativeInfinity; // plan time of the last queued item
 
-    public FgPresenter(int images, Action<int> prepare, Action flip, Func<(uint, double)?>? shown = null, Func<uint>? presentCount = null)
+    public FgPresenter(int images, Action<int> prepare, Action flip, Func<(uint, double)?>? shown = null, Func<uint>? presentCount = null, Func<double>? waitFrame = null)
     {
         busy = new int[images];
-        this.prepare = prepare; this.flip = flip; this.shown = shown; this.presentCount = presentCount;
+        this.prepare = prepare; this.flip = flip; this.shown = shown; this.presentCount = presentCount; this.waitFrame = waitFrame;
         thread = new Thread(Loop) { IsBackground = true, Name = "fg present", Priority = ThreadPriority.Highest };
         thread.Start();
     }
 
-    public void Enqueue(double at, int image, double maxLate)
+    // src, t, genStart, genReady only feed the latency log (LatLog)
+    public void Enqueue(double at, int image, double maxLate, long src = -1, float t = float.NaN, double genStart = double.NaN, double genReady = double.NaN)
     {
         lock (lk)
         {
-            q.Enqueue(new Item(at, image, maxLate, gap, epoch));
+            q.Enqueue(new Item(at, image, maxLate, gap, epoch, src, t, genStart, genReady));
             gap = false; busy[image]++; LastAt = at;
             Monitor.PulseAll(lk);
         }
@@ -127,10 +131,16 @@ sealed class FgPresenter : IDisposable
             Pacer.WaitUntil(it.At - PrepareMs);
             lock (lk) { if (q.Count == 0 || it.Epoch != epoch || !q.Peek().Equals(it)) continue; } // flushed while waiting
             bool drop = Pacer.Now > it.At + it.MaxLate;
-            if (!drop) { prepare(it.Image); Pacer.WaitUntil(it.At); flip(); }
+            double waited = 0;
+            if (!drop) { if (waitFrame != null) waited = waitFrame(); CurSeq = ++seq; prepare(it.Image); Pacer.WaitUntil(it.At); flip(); }
             double done = Pacer.Now;
             uint count = !drop && presentCount != null ? presentCount() : 0;
             var sh = !drop && shown != null ? shown() : null;
+            if (LatLog.On && !drop)
+            {
+                LatLog.Presented(seq, it.Image < Renderer.Ring ? 'R' : 'G', it.Src, it.T, it.GenStart, it.GenReady, it.At, waited, done, count);
+                if (sh is { } r0) LatLog.Displayed(r0.count, r0.ms); else LatLog.ReportIssue('n');
+            }
             lock (lk)
             {
                 if (q.Count > 0 && q.Peek().Equals(it)) q.Dequeue();
@@ -151,8 +161,10 @@ sealed class FgPresenter : IDisposable
                     if (sh is { } s && s.count != lastShownCount && planByCount.TryGetValue(s.count, out double plan))
                     {
                         if (s.count != lastShownCount + 1) Display.Break();
+                        if (LatLog.On) { if (s.count < lastShownCount) LatLog.ReportIssue('b'); else if (s.count > lastShownCount + 4) LatLog.ReportIssue('j'); }
                         Display.Add(plan, s.ms);
                         if (callByCount.TryGetValue(s.count, out double call) && s.ms >= call - 1 && s.ms - call < 100) { lat[latI] = s.ms - call; latI = (latI + 1) % lat.Length; latN = Math.Min(latN + 1, lat.Length); }
+                        else if (LatLog.On && callByCount.ContainsKey(s.count)) LatLog.ReportIssue('r');
                         lastShownCount = s.count; lastShownMs = s.ms;
                     }
                 }

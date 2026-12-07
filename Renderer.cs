@@ -114,12 +114,8 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         using (var dxgi = dev.QueryInterface<IDXGIDevice1>()) { dxgi.MaximumFrameLatency = 1; dxgi.GPUThreadPriority = 7; }
 
         tw = bw = Math.Max(1, w); th = bh = Math.Max(1, h);
-        sc = factory.CreateSwapChainForHwnd(dev, hwnd, new SwapChainDescription1
-        {
-            Width = (uint)bw, Height = (uint)bh, Format = RgbFormat,
-            BufferUsage = Usage.RenderTargetOutput, BufferCount = 2, SampleDescription = new(1, 0),
-            SwapEffect = SwapEffect.FlipDiscard, Flags = SwapChainFlags.AllowTearing,
-        });
+        sc = CreateSwapChain(factory, hwnd); // RendererLatency.cs: the waitable option is tried first, then the plain chain
+        InitWaitable();
         factory.MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAll);
         MakeRtv();
 
@@ -194,8 +190,8 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         try
         {
             if (fsChange) { bool target = wantFs; sc.SetFullscreenState(target, null).CheckError(); isFs = target; }
-            sc.ResizeBuffers(0, (uint)tw, (uint)th, Format.Unknown, SwapChainFlags.AllowTearing).CheckError();
-            bw = tw; bh = th;
+            sc.ResizeBuffers(0, (uint)tw, (uint)th, Format.Unknown, ScFlags).CheckError();
+            bw = tw; bh = th; ResetWaitable();
         }
         catch { wantFs = isFs; } // driver refused: keep the current mode and keep drawing
         finally { MakeRtv(); }
@@ -218,8 +214,10 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
         Resize();
         Upload(data, pitch, fh, yuy2);
         DenoiseFrame(fw, fh, yuy2);
+        WaitFrame(10);
         DirectBlit(rtv!, bw, bh, fw, fh, yuy2, Scaler);
         DrawOverlay();
+        if (LatLog.On || LatLog.Marker) DrawMarker(++MarkerSeq);
         sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
     }
 

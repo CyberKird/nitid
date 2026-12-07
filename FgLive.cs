@@ -28,7 +28,7 @@ sealed class FgLive : IFgHost, IDisposable
     {
         this.r = r; this.fg = fg; this.logPath = logPath;
         Presenter = new FgPresenter(Renderer.Ring * 2,
-            img => { lock (r.Gate) r.DrawImage(img); },
+            img => { lock (r.Gate) { r.DrawImage(img); r.DrawMarker(Presenter.CurSeq); } },
             () =>
             {
                 double t0 = Pacer.Now;
@@ -39,7 +39,7 @@ sealed class FgLive : IFgHost, IDisposable
                     double t2 = Pacer.Now;
                     lock (times) { lockWait.Add(t1 - t0); presentCall.Add(t2 - t1); }
                 }
-            }, r.Shown, () => r.LastPresentCount);
+            }, r.Shown, () => r.LastPresentCount, r.WaitableOn ? () => r.WaitFrame(6) : null);
         Scheduler = new FgScheduler(this, Presenter);
     }
 

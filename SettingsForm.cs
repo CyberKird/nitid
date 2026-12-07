@@ -8,7 +8,7 @@ sealed class SettingsForm : Form
     readonly Func<string[]> devices;
     readonly Func<Fmt[]> formats;
     readonly Action<bool, bool> apply; // (restart capture, relayout window)
-    readonly DarkCombo cbDevice = new(), cbFormat = new(), cbMonitor = new(), cbMode = new(), cbScale = new(), cbSharp = new(), cbAIn = new(), cbAOut = new(), cbRate = new(), cbPace = new(), cbLook = new(), cbLut = new();
+    readonly DarkCombo cbDevice = new(), cbFormat = new(), cbMonitor = new(), cbMode = new(), cbScale = new(), cbSharp = new(), cbAIn = new(), cbAOut = new(), cbRate = new(), cbPace = new(), cbProc = new(), cbLook = new(), cbLut = new();
     readonly Slider tbLook = new() { Min = 0, Max = 100, Step = 5, Format = v => v + " %" };
     readonly Slider tbOffset = new() { Min = -100, Max = 100, Step = 5, FromZero = true, Format = v => (v > 0 ? "+" : "") + v + " ms" };
     readonly List<Action> syncs = [];
@@ -48,6 +48,9 @@ sealed class SettingsForm : Form
         cbPace.Items.AddRange([new Opt("Auto", "Lines frames up with refreshes only while Windows composes the window. Recommended."),
             new Opt("On", "Always on refreshes. At 144 Hz, 60 and 90 become 72 fps, 120 becomes 144."),
             new Opt("Off", "Exactly the chosen rate. Smooth only with FreeSync.")]);
+        cbProc.Items.AddRange([new Opt("Default", "Limited video processing in the capture reader, as Nitid always did."),
+            new Opt("Off", "No processing in the reader. Try it for less work per frame; if the picture breaks, go back to Default."),
+            new Opt("Advanced", "Lets the reader convert, resize and retime frames itself. For testing only, usually slower.")]);
         cbLook.Items.AddRange(Looks.Descriptions.Select(d => (object)Opt.Split(d)).ToArray());
         var luts = Looks.LutFiles();
         if (luts.Length == 0) { cbLut.Items.Add(new Opt("No .cube files found")); cbLut.Enabled = false; }
@@ -90,6 +93,11 @@ sealed class SettingsForm : Form
                 new Row("Best quality", Tog(() => cfg.FgBestQuality, v => cfg.FgBestQuality = v), "Runs the model for every generated frame. May wobble at edges, uses more GPU. Off: fast, one run per real pair.") { Advanced = true },
                 new Row("Steady HUD", Tog(() => cfg.SteadyHud, v => cfg.SteadyHud = v), "Keeps pixels that did not change between real frames. Off scored better in tests.", "H") { Advanced = true },
                 new Row("Test mode", Tog(() => cfg.FgTest, v => { cfg.FgTest = v; cfg.Auto = false; }), "For testing: shows a 60 fps source as 30 plus generated frames and scores them against the real ones. Turns Auto off.", "P") { Advanced = true },
+                new Row("Capture video processing", cbProc, "Latency test. Restarts the capture. The format Auto picked shows in the stats (I).") { Advanced = true },
+                new Row("Skip camera plugins", Tog(() => cfg.CapNoCameraPlugins, v => cfg.CapNoCameraPlugins = v, restart: true), "Latency test. Stops Windows from adding camera effects to the capture. Restarts the capture. Off by default.") { Advanced = true },
+                new Row("Waitable swap chain", Tog(() => cfg.WaitableSwapChain, v => cfg.WaitableSwapChain = v), "Latency test. Frames wait until Windows can take them instead of queueing. Takes effect the next time Nitid starts. Compare with the latency log.") { Advanced = true },
+                new Row("Latency log", Tog(() => cfg.LatencyLog, v => cfg.LatencyLog = v), "Writes every frame's timing to latency.csv in %APPDATA%\\Nitid, with a p50 / p95 / p99 summary when you switch it off or close Nitid.") { Advanced = true },
+                new Row("Latency marker", Tog(() => cfg.LatencyMarker, v => cfg.LatencyMarker = v), "Draws 16 small squares in the top-left corner with the frame number, for measuring with a 240 fps camera. Turn it off for normal use.") { Advanced = true },
             ]),
             new Section("Audio", 0, [
                 new Row("Play capture audio", Tog(() => cfg.Audio, v => cfg.Audio = v), "Plays the card's sound through Nitid. Off by default: turn it on if you hear nothing."),
@@ -108,7 +116,7 @@ sealed class SettingsForm : Form
                 new Row("Always on top", Tog(() => cfg.TopMost, v => cfg.TopMost = v, layout: true), "Keeps the preview above other windows.", "T"),
             ]),
         ]);
-        page.ShowAdvanced = cfg.FgBestQuality || cfg.FgLowLag || cfg.SteadyHud || cfg.FgTest || cfg.PaceMode != 0; // a non-default advanced choice stays visible
+        page.ShowAdvanced = cfg.FgBestQuality || cfg.FgLowLag || cfg.SteadyHud || cfg.FgTest || cfg.PaceMode != 0 || cfg.CapProcessing != 0 || cfg.CapNoCameraPlugins || cfg.WaitableSwapChain || cfg.LatencyLog || cfg.LatencyMarker; // a non-default advanced choice stays visible
         page.Relayout = () => Relayout(false);
         foreach (var r in page.Sections.SelectMany(s => s.Rows)) if (r.Editor != null) page.Controls.Add(r.Editor);
 
@@ -118,6 +126,7 @@ sealed class SettingsForm : Form
         cbMode.SelectedIndexChanged += (_, _) => { if (!loading) { cfg.Fullscreen = cbMode.SelectedIndex == 0; Changed(false, true); } };
         cbScale.SelectedIndexChanged += (_, _) => { if (!loading && cbScale.SelectedIndex >= 0) { cfg.Scaler = order[cbScale.SelectedIndex]; Changed(false, false); } };
         cbSharp.SelectedIndexChanged += (_, _) => { if (!loading && cbSharp.SelectedIndex >= 0) { cfg.FsrSharpness = Settings.SharpnessSteps[cbSharp.SelectedIndex]; Changed(false, false); } };
+        cbProc.SelectedIndexChanged += (_, _) => { if (!loading && cbProc.SelectedIndex >= 0) { cfg.CapProcessing = cbProc.SelectedIndex; Changed(true, false); } };
         cbPace.SelectedIndexChanged += (_, _) => { if (!loading && cbPace.SelectedIndex >= 0) { cfg.PaceMode = cbPace.SelectedIndex; Changed(false, false); } };
         cbRate.SelectedIndexChanged += (_, _) => { if (!loading && cbRate.SelectedIndex >= 0) { cfg.OutputRate = Rates[cbRate.SelectedIndex]; cfg.Auto = false; Changed(false, false); } };
         cbLook.SelectedIndexChanged += (_, _) => { if (loading || cbLook.SelectedIndex < 0) return; cfg.Look = cbLook.SelectedIndex; if (cfg.Look == Looks.Lut && luts.Length > 0 && Looks.LutPath(cfg.LookLut) == null) cfg.LookLut = luts[Math.Max(0, cbLut.SelectedIndex)]; Changed(false, false); };
@@ -170,6 +179,7 @@ sealed class SettingsForm : Form
         foreach (var s in syncs) s();
         if (!cbRate.DroppedDown) cbRate.SelectedIndex = Array.IndexOf(Rates, Settings.ValidRate(cfg.OutputRate));
         if (!cbPace.DroppedDown) cbPace.SelectedIndex = Math.Clamp(cfg.PaceMode, 0, 2);
+        if (!cbProc.DroppedDown) cbProc.SelectedIndex = Math.Clamp(cfg.CapProcessing, 0, 2);
         if (!cbScale.DroppedDown) cbScale.SelectedIndex = Math.Max(0, Array.IndexOf(ScaleOrder, cfg.Scaler));
         if (!cbSharp.DroppedDown) cbSharp.SelectedIndex = Settings.SharpnessIndex(cfg.FsrSharpness);
         if (!cbMode.DroppedDown) cbMode.SelectedIndex = cfg.Fullscreen ? 0 : 1;

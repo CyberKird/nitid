@@ -40,6 +40,7 @@ static class Program
             foreach (var s in Screen.AllScreens) DisplayMode.List(s.DeviceName); return;
         }
         if (args.Length >= 2 && args[0] == "--audiotest") { AudioTest.Run(args[1]); return; }
+        if (args.Length >= 2 && args[0] == "--latsynth") { Environment.ExitCode = LatLog.SelfTest(args[1]); return; }
         for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--gpu") Adapters.Wanted = args[i + 1];
         if (args.Length >= 1 && args[0] == "--gpucheck") { Environment.ExitCode = FgHarness.GpuCheck(args.Contains("--nobox")); return; }
         if (args.Length >= 1 && args[0].StartsWith("--fg")) { Environment.ExitCode = FgHarness.Run(args); return; }
@@ -72,6 +73,7 @@ sealed class PreviewForm : Form
     volatile bool statusHelp; // a problem the user can act on: the card also says where the settings and the menu are
     string tip = Settings.FirstRun ? "Welcome to Nitid\nRight-click for the menu  ·  F2 settings  ·  F fullscreen  ·  Esc quit" : "";
     volatile string statsText = "";
+    volatile string capNote = ""; // the format Auto (or the menu) chose and the capture options, for --stats
     volatile string[] devices = [];
     volatile Fmt[] formats = [];
     FrameGen? fg; // created on the capture thread the first time frame generation is on
@@ -104,6 +106,7 @@ sealed class PreviewForm : Form
         DoubleClick += (_, _) => { if (MaskEditor.Editing) return; cfg.Fullscreen = !cfg.Fullscreen; Apply(false, true); };
 
         ApplyMode();
+        Renderer.Waitable = cfg.WaitableSwapChain; LatLog.Marker = cfg.LatencyMarker; LatLog.Enable(cfg.LatencyLog);
         renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler, Sharpness = cfg.FsrSharpness, CnnSharpen = cfg.CnnSharpen, ChromaCubic = cfg.ChromaCubic, Denoise = cfg.Denoise }; Looks.Push(renderer, cfg);
         DisplayClock.Start(renderer.Output);
         RestartAudio();
@@ -130,6 +133,7 @@ sealed class PreviewForm : Form
     void Apply(bool restartDevice, bool relayout)
     {
         renderer.Vsync = cfg.Vsync;
+        LatLog.Marker = cfg.LatencyMarker; LatLog.Enable(cfg.LatencyLog);
         renderer.Scaler = cfg.Scaler;
         renderer.Sharpness = cfg.FsrSharpness; if (!MaskEditor.Editing) renderer.Masks = MaskEditor.Active(cfg);
         renderer.CnnSharpen = cfg.CnnSharpen; renderer.ChromaCubic = cfg.ChromaCubic; renderer.Denoise = cfg.Denoise; Looks.Push(renderer, cfg); DisplayMode.Match(TargetScreen.DeviceName, cfg.MatchRefresh && cfg.Fullscreen ? (!cfg.FrameGen ? 60 : cfg.Auto ? 120 : Settings.ValidRate(cfg.OutputRate)) : 0);
@@ -326,8 +330,10 @@ sealed class PreviewForm : Form
 
         using (source)
         {
-            using var readerAttrs = MediaFactory.MFCreateAttributes(3);
-            readerAttrs.Set(SourceReaderAttributeKeys.EnableVideoProcessing, 1u);
+            using var readerAttrs = MediaFactory.MFCreateAttributes(5);
+            readerAttrs.Set(SourceReaderAttributeKeys.EnableVideoProcessing, cfg.CapProcessing == 1 ? 0u : 1u); // default: limited processing, as always
+            if (cfg.CapProcessing == 2) readerAttrs.Set(SourceReaderAttributeKeys.EnableAdvancedVideoProcessing, 1u);
+            if (cfg.CapNoCameraPlugins) readerAttrs.Set(SourceReaderAttributeKeys.DisableCameraPlugins, 1u);
             readerAttrs.Set(LowLatencyKey, 1u);
             using var reader = MediaFactory.MFCreateSourceReaderFromMediaSource(source, readerAttrs);
             const SourceReaderIndex Video = SourceReaderIndex.FirstVideoStream;
@@ -353,6 +359,7 @@ sealed class PreviewForm : Form
             var pick = all.FirstOrDefault(a => a.f.Key == cfg.VideoFormat);
             if (pick.t == null) pick = all.OrderByDescending(a => a.score).First();
             var best = pick.t;
+            capNote = $"capture {pick.f.Label} ({(pick.f.Key == cfg.VideoFormat ? "picked in settings" : "Auto")}, {all.Count} formats offered)   video processing {new[] { "limited", "off", "advanced" }[cfg.CapProcessing]}   camera plugins {(cfg.CapNoCameraPlugins ? "off" : "default")}   swap chain {(renderer.WaitableOn ? "waitable" : "plain")}";
             try { reader.SetCurrentMediaType(Video, best); }
             catch (Exception ex) { throw new CaptureProblem("The capture card refused this video format\nPress F2 and set Video format to Auto.", $"{ex.Message.Split((char)10)[0]}\nformat: {pick.f.Label}\nall: {string.Join(" | ", all.Select(a => a.f.Label))}"); }
             ulong size = best.GetUInt64(MediaTypeAttributeKeys.FrameSize);
@@ -386,6 +393,12 @@ sealed class PreviewForm : Form
             bool fgOn = false, testOn = false, autoOn = false;
             int gen = 0;
             var clock = new ArrivalClock();
+            void LogDirect(double arrival) // latency log: a frame drawn straight from the capture (no model)
+            {
+                if (!LatLog.On) return;
+                LatLog.Direct(renderer.MarkerSeq, arrival, Pacer.Now, renderer.LastPresentCount);
+                if (renderer.Shown() is { } sh) LatLog.Displayed(sh.count, sh.qpcMs); else LatLog.ReportIssue('n');
+            }
             void Show(IntPtr p, int pitch, double arrival)
             {
                 var cur = new ReadOnlySpan<byte>((void*)p, yuy2 ? pitch * fh : pitch * fh * 3 / 2);
@@ -400,7 +413,7 @@ sealed class PreviewForm : Form
                 if (!wantFg || live == null)
                 {
                     if (fgOn) { live?.Scheduler.Reset(); fgOn = false; }
-                    if (!cfg.SkipDupes || IsNew(cur)) { lock (renderer.Gate) renderer.Draw(p, pitch, fw, fh, yuy2); shown++; Presented(Pacer.Now - arrival); }
+                    if (!cfg.SkipDupes || IsNew(cur)) { lock (renderer.Gate) renderer.Draw(p, pitch, fw, fh, yuy2); shown++; Presented(Pacer.Now - arrival); LogDirect(arrival); }
                     return;
                 }
                 var sch = live.Scheduler;
@@ -419,7 +432,7 @@ sealed class PreviewForm : Form
                 bool isNew = IsNew(cur);
                 if (isNew) ClipGrab.Add(cur); // F9 saves the last second of real frames
                 sch.OnSample(arrival, isNew);
-                if (sch.PassThrough) { if (isNew) { shown++; Presented(Pacer.Now - arrival); } }
+                if (sch.PassThrough) { if (isNew) { shown++; Presented(Pacer.Now - arrival); LogDirect(arrival); } }
                 else if (isNew) Presented(sch.Delay + 0.5); // real frames reach the screen D after capture (+ draw and flip)
             }
             while (running && !restart)
@@ -464,14 +477,20 @@ sealed class PreviewForm : Form
                             + $"\n  pacing jitter p50 {ps.jit.p50:F2} p99 {ps.jit.p99:F2} ms ({disp})   over 1 ms {ps.overdue}   dropped {ps.dropped}   clock {clock.Source}";
                         if (sch.TestMode) fgLine += "\n  test mode: " + sch.ScoreText;
                         if (sch.Auto) fgLine = "\nAuto: " + sch.AutoNote + fgLine;
-                        StatsLog.Write($"out {ps.presented}/s at {sch.OutFps:F0}  gen {g}  held {holds}  late {lt}  skipped {skipped}  cuts {cuts}  real gaps 17:{sch.Int17} 33:{sch.Int33} 50:{sch.Int50} 67+:{sch.IntLong}  delay {sch.Delay:F1} (lag {sch.Lag:F1} shift {sch.AlignShift:F1} realign {sch.Realigns})  {pace.Note(cfg.PaceMode)}{sch.TakeHoldNote()}");
+                        StatsLog.Write($"out {ps.presented}/s at {sch.OutFps:F0}  gen {g}  held {holds}  late {lt}  skipped {skipped}  cuts {cuts}  real gaps 17:{sch.Int17} 33:{sch.Int33} 50:{sch.Int50} 67+:{sch.IntLong}  delay {sch.Delay:F1} (lag {sch.Lag:F1} shift {sch.AlignShift:F1} realign {sch.Realigns})  {pace.Note(cfg.PaceMode)}{sch.TakeHoldNote()}{(LatLog.On ? "  " + LatLog.IssueNote : "")}");
                         sch.Int17 = sch.Int33 = sch.Int50 = sch.IntLong = 0;
                     }
                     else if (cfg.Auto && !(fw == 1920 && fh == 1080)) fgLine = "\nAuto: direct, not 1080p";
                     else if (cfg.FrameGen || cfg.FgTest) fgLine = $"\nframe gen: {(fgFailed ? fgNote : fw == 1920 && fh == 1080 ? "starting" : "needs 1920x1080")}";
+                    if (LatLog.On)
+                    {
+                        LatLog.Mode = fgOn && live != null && !live.Scheduler.PassThrough ? $"fg{live.Scheduler.OutFps:F0}-{(live.Scheduler.DisplayLock ? "lock" : "free")}-{(pace.Composed ? "composed" : "direct")}" : $"direct-{(pace.Composed ? "composed" : "direct")}";
+                        if (renderer.WaitableOn) LatLog.Mode += "-waitable";
+                        LatLog.Tick();
+                    }
                     audio?.SetVideoDelay(AudioTarget());
                     string audioLine = audio is { } a ? $"audio {a.PeakDb:F0} dB   delay {a.DelayMs:F0} ms ({(cfg.AudioSync ? $"video {videoDelay:F0} ms{(cfg.AudioOffsetMs != 0 ? $" {cfg.AudioOffsetMs:+0;-0} ms" : "")}" : "sync off")})   buffer {a.CushionMs:F0} ms{(a.Underruns > 0 ? $"   underruns {a.Underruns}" : "")}" : audioNote;
-                    statsText = $"{fw}x{fh}   {(shown + gen) * 1000.0 / sw.ElapsedMilliseconds:F1} fps (capture {frames * 1000.0 / sw.ElapsedMilliseconds:F0})\nworst frame gap {worst * 1000.0 / Stopwatch.Frequency:F1} ms\napp {appSum * 1000.0 / Stopwatch.Frequency / Math.Max(1, frames):F1} ms (worst {appWorst * 1000.0 / Stopwatch.Frequency:F1})   driver age {(ages > 0 ? (ageSum / ages).ToString("F1") + " ms" : "n/a")}\nvsync {(renderer.Vsync ? "on" : "off")}   scaling {ScalerNames[cfg.Scaler]}{(cfg.Scaler == 3 || cfg.Scaler == 4 && cfg.CnnSharpen ? $" ({Settings.SharpnessNames[Settings.SharpnessIndex(cfg.FsrSharpness)]} sharpening)" : "")}   looks {Looks.Label(cfg)}\n{audioLine}{fgLine}";
+                    statsText = $"{fw}x{fh}   {(shown + gen) * 1000.0 / sw.ElapsedMilliseconds:F1} fps (capture {frames * 1000.0 / sw.ElapsedMilliseconds:F0})\nworst frame gap {worst * 1000.0 / Stopwatch.Frequency:F1} ms\napp {appSum * 1000.0 / Stopwatch.Frequency / Math.Max(1, frames):F1} ms (worst {appWorst * 1000.0 / Stopwatch.Frequency:F1})   driver age {(ages > 0 ? (ageSum / ages).ToString("F1") + " ms" : "n/a")}\n{capNote}\nvsync {(renderer.Vsync ? "on" : "off")}   scaling {ScalerNames[cfg.Scaler]}{(cfg.Scaler == 3 || cfg.Scaler == 4 && cfg.CnnSharpen ? $" ({Settings.SharpnessNames[Settings.SharpnessIndex(cfg.FsrSharpness)]} sharpening)" : "")}   looks {Looks.Label(cfg)}\n{audioLine}{fgLine}";
                     if (cfg.Stats) BeginInvoke(UpdateHud);
                     frames = 0; shown = 0; gen = 0; worst = 0; appWorst = 0; appSum = 0; ageSum = 0; ages = 0; sw.Restart();
                 }

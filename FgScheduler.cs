@@ -119,6 +119,7 @@ sealed class FgScheduler
     // One captured sample. arrival = capture time in Pacer ms (driver timestamp mapped to QPC), changed = differs from the last one
     public void OnSample(double arrival, bool changed)
     {
+        double rawArrival = arrival; // latency log: before the smoothing below
         // The card delivers a sample every tick; the measured arrival carries one-sided delay noise (USB, this thread busy
         // making in-between frames: up to ~6 ms live). Follow the tick grid instead: drop quickly toward an earlier arrival,
         // drift slowly toward a later one, restart after a missing sample. Offline, 0..6 ms of noise gave 14 holds a second
@@ -168,6 +169,7 @@ sealed class FgScheduler
         if (isNew)
         {
             pres.WaitFree((host.CurReal + 1) % Ring); // the slot the upload overwrites must not be waiting to be shown
+            double fgStart = Pacer.Now;
             host.Upload();
             bool cut = frames.Count > 0 && host.IsCut();
             if (cut) Cuts++;
@@ -179,6 +181,7 @@ sealed class FgScheduler
                 realGaps.Enqueue(gapMs); while (realGaps.Count > 3) realGaps.Dequeue();
             }
             frames.Add(new Real(nextId++, arrival, host.CurReal, cut));
+            if (LatLog.On) LatLog.Real(nextId - 1, rawArrival, fgStart);
             if (frames.Count > Ring) frames.RemoveAt(0);
             upCost.Add(Pacer.Now - arrival);
             if (!double.IsNaN(pairNeed)) need.Add(pairNeed); // one sample per pair: its tightest frame decides the lag
@@ -239,15 +242,15 @@ sealed class FgScheduler
             while (k >= 0 && frames[k].T > at + snap) k--;
             if (k < 0) { Skipped++; Advance(); continue; } // older than anything still held
             var a = frames[k];
-            if (Math.Abs(at - a.T) <= snap) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; Advance(); continue; } // a real frame
+            if (Math.Abs(at - a.T) <= snap) { pres.Enqueue(s, a.Ring, p / 2, a.Id); shownId = a.Id; Advance(); continue; } // a real frame
             if (k == frames.Count - 1 && Extrapolate)
             {
-                if (a.Id != shownId) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; Advance(); continue; } // newest real first
+                if (a.Id != shownId) { pres.Enqueue(s, a.Ring, p / 2, a.Id); shownId = a.Id; Advance(); continue; } // newest real first
                 if (lastSample + tick - Margin + Lag <= s + (Steady(k) ? 1.0 : 0)) return; // the next real may still land here
                 double span = k > 0 ? a.T - frames[k - 1].T : 0, ahead = at - a.T;
                 // one source interval ahead at most, never across a cut; past that the newest real frame is held
                 if (k == 0 || a.Cut || span < 10 || ahead > span * 1.1) { Holds++; HoldNote(ahead, Steady(k)); pres.Gap(); Advance(); continue; }
-                MakeMid(s, p, 1 + (float)Math.Min(ahead / span, 1.0), a);
+                MakeMid(s, p, 1 + (float)Math.Min(ahead / span, 1.0), a, a.Id);
                 Advance(); continue;
             }
             if (k == frames.Count - 1 && Locked && a.T + Source + genAvg > s + Margin)
@@ -255,7 +258,7 @@ sealed class FgScheduler
                 // Display lock: the grid does not follow the real frames, so a slot can fall just after the newest one, before the
                 // next can arrive and be made. Show the newest real frame there (its motion is at most one slot early) instead
                 // of repeating the previous picture; a repeat is the judder seen live (23 holds per second at 72 fps).
-                if (a.Id != shownId) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; EarlyReal++; }
+                if (a.Id != shownId) { pres.Enqueue(s, a.Ring, p / 2, a.Id); shownId = a.Id; EarlyReal++; }
                 else { Holds++; pres.Gap(); }
                 Advance(); continue;
             }
@@ -271,19 +274,19 @@ sealed class FgScheduler
                 // The grid drifts a little against the real frames, so a slot can land just after the newest one (within
                 // a third of a slot): show that real frame there if it is not on screen yet, instead of holding the previous picture
                 // (live: ~6 holds a second at 120 fps with a steady 30 fps game). Only after a steady 33 ms step; a hitch holds.
-                if (at - a.T < p * 0.3 && a.Id != shownId && steady) { pres.Enqueue(s, a.Ring, p / 2); shownId = a.Id; EarlyReal++; Advance(); continue; }
+                if (at - a.T < p * 0.3 && a.Id != shownId && steady) { pres.Enqueue(s, a.Ring, p / 2, a.Id); shownId = a.Id; EarlyReal++; Advance(); continue; }
                 Holds++; HoldNote(at - a.T, steady); pres.Gap(); Advance(); continue;
             }
             var b = frames[k + 1];
             if (b.Cut || k + 1 != frames.Count - 1) { if (b.Cut) Holds++; else Skipped++; pres.Gap(); Advance(); continue; }
-            MakeMid(s, p, (float)((at - a.T) / (b.T - a.T)), a);
+            MakeMid(s, p, (float)((at - a.T) / (b.T - a.T)), a, b.Id);
             Advance();
         }
     }
 
     // One generated frame at moment t of the newest pair (t > 1: predicted past the newest real frame), queued for slot s.
     // False when it could not be made in time (the slot is left to the previous picture).
-    bool MakeMid(double s, double p, float t, Real a)
+    bool MakeMid(double s, double p, float t, Real a, long newestId)
     {
         double at = s - Delay;
         int slot = midNext; midNext = (midNext + 1) % Ring;
@@ -307,7 +310,7 @@ sealed class FgScheduler
         Generated++;
         if (ready > s + Margin) { Late++; lateWin++; }
         if (TestMode && !double.IsNaN(truthT) && Math.Abs(at - truthT) < 3) { host.Score(slot, a.Ring); truthT = double.NaN; }
-        if (ready <= s + p / 2) { pres.Enqueue(s, Ring + slot, p / 2); return true; }
+        if (ready <= s + p / 2) { pres.Enqueue(s, Ring + slot, p / 2, newestId, t, g0, ready); return true; }
         Skipped++; pres.Gap(); return false;
     }
 

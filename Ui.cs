@@ -73,6 +73,12 @@ sealed class Settings
     public bool SteadyHud { get; set; } // keep pixels that did not change between real frames (H); off: RIFE alone scored better in tests
     public bool Exclusive { get; set; } // exclusive fullscreen, needed for AMD AFMF on RX 6000
     public bool Stats { get; set; }
+    // Latency options (Advanced). All off or default = what Nitid always did.
+    public bool CapNoCameraPlugins { get; set; } // capture: MF_SOURCE_READER_DISABLE_CAMERA_PLUGINS (applies when the capture restarts)
+    public int CapProcessing { get; set; } // capture: 0 limited video processing (default), 1 none, 2 advanced (restarts the capture)
+    public bool WaitableSwapChain { get; set; } // display: waitable swap chain, maximum frame latency 1 (needs a restart of Nitid)
+    public bool LatencyLog { get; set; } // writes latency.csv and a p50/p95/p99 summary in the Nitid data folder (LatLog.cs)
+    public bool LatencyMarker { get; set; } // 16 squares in the top-left corner with the frame number, for the 240 fps camera method
     public bool TopMost { get; set; }
 
     static readonly string File_ = Path.Combine(AppData.Dir, "settings.json");
@@ -91,6 +97,7 @@ sealed class Settings
         catch { s = new(); FirstRun = !File.Exists(File_); }
         s.OutputRate = ValidRate(s.OutputRate);
         if (s.Scaler is < 0 or > 4) s.Scaler = 3;
+        if (s.CapProcessing is < 0 or > 2) s.CapProcessing = 0;
         if (s.Look < 0 || s.Look >= Looks.Names.Length) s.Look = Looks.Off;
         s.LookAmount = float.IsFinite(s.LookAmount) ? Math.Clamp(s.LookAmount, 0f, 1f) : Looks.DefaultAmount;
         s.LookLut ??= "";
