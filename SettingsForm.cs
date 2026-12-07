@@ -22,7 +22,8 @@ sealed class SettingsForm : Form
     Font? footFont;
     string seen = "";
     bool loading;
-    public bool Preview;
+    public bool Preview, Painted;
+    public bool HideOnClose; // F2 window: closing hides it, Reveal shows the same instance again (no rebuild)
 
     public SettingsForm(Settings cfg, Func<string[]> devices, Func<Fmt[]> formats, Action<bool, bool> apply, float forcedScale = 0)
     {
@@ -134,24 +135,52 @@ sealed class SettingsForm : Form
         cbLut.SelectedIndexChanged += (_, _) => { if (!loading && luts.Length > 0 && cbLut.SelectedIndex >= 0) { cfg.LookLut = luts[cbLut.SelectedIndex]; Changed(false, false); } };
         tbOffset.ValueChanged += (_, _) => { if (!loading) { cfg.AudioOffsetMs = tbOffset.Value; Changed(false, false); } };
         Sync();
-        var ai = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Capture); var ao = AudioBridge.Names(NAudio.CoreAudioApi.DataFlow.Render);
-        cbAIn.Items.AddRange(ai.Select(n => (object)new Opt(n)).ToArray()); cbAIn.SelectedIndex = ai.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(ai, n => n.Contains(cfg.AudioIn, StringComparison.OrdinalIgnoreCase)));
-        if (ai.Length == 0) { cbAIn.Items.Add(new Opt("No audio input found", "Connect the capture card; its audio shows up here.")); cbAIn.SelectedIndex = 0; cbAIn.Enabled = false; } // added before the handler: never saved
-        cbAOut.Items.Add(new Opt("Windows default")); cbAOut.Items.AddRange(ao.Select(n => (object)new Opt(n)).ToArray());
-        cbAOut.SelectedIndex = cfg.AudioOut == "" ? 0 : Math.Max(0, Array.FindIndex(ao, n => n.Contains(cfg.AudioOut, StringComparison.OrdinalIgnoreCase)) + 1);
-        cbAIn.SelectedIndexChanged += (_, _) => { if (cbAIn.SelectedItem is Opt o) { cfg.AudioIn = o.Title; Changed(false, false); } };
-        cbAOut.SelectedIndexChanged += (_, _) => { cfg.AudioOut = cbAOut.SelectedIndex <= 0 ? "" : ((Opt)cbAOut.SelectedItem!).Title; Changed(false, false); };
+        FillAudio();
+        cbAIn.SelectedIndexChanged += (_, _) => { if (!loading && audioFilled && cbAIn.SelectedItem is Opt o) { cfg.AudioIn = o.Title; Changed(false, false); } };
+        cbAOut.SelectedIndexChanged += (_, _) => { if (!loading && audioFilled) { cfg.AudioOut = cbAOut.SelectedIndex <= 0 ? "" : ((Opt)cbAOut.SelectedItem!).Title; Changed(false, false); } };
+        AudioNames.Start();
+        if (!AudioNames.Ready) AudioNames.Loaded += OnAudioNames;
         Fill();
 
         close.Click += (_, _) => Close();
         footer.Controls.Add(close);
         footer.Paint += PaintFooter;
+        page.Paint += (_, _) => Painted = true;
         scroller.Controls.Add(page);
         Controls.Add(scroller);
         Controls.Add(footer);
         Relayout(false);
-        refresh.Tick += (_, _) => { Fill(); Sync(false); };
-        refresh.Start();
+        refresh.Tick += (_, _) => { Fill(); Sync(false); }; // runs only while the window is visible (Reveal / hide)
+    }
+
+    // Audio device names come from AudioNames (read in the background); until then the lists say so and are not editable
+    bool audioFilled;
+    void FillAudio()
+    {
+        loading = true;
+        cbAIn.Items.Clear(); cbAOut.Items.Clear();
+        if (!AudioNames.Ready)
+        {
+            cbAIn.Items.Add(new Opt("Reading audio devices...")); cbAOut.Items.Add(new Opt("Reading audio devices..."));
+            cbAIn.SelectedIndex = cbAOut.SelectedIndex = 0; cbAIn.Enabled = cbAOut.Enabled = false; audioFilled = false;
+        }
+        else
+        {
+            var ai = AudioNames.In; var ao = AudioNames.Out;
+            if (ai.Length == 0) { cbAIn.Items.Add(new Opt("No audio input found", "Connect the capture card; its audio shows up here.")); cbAIn.SelectedIndex = 0; cbAIn.Enabled = false; }
+            else { cbAIn.Items.AddRange(ai.Select(n => (object)new Opt(n)).ToArray()); cbAIn.SelectedIndex = Math.Max(0, Array.FindIndex(ai, n => n.Contains(cfg.AudioIn, StringComparison.OrdinalIgnoreCase))); cbAIn.Enabled = true; }
+            cbAOut.Items.Add(new Opt("Windows default")); cbAOut.Items.AddRange(ao.Select(n => (object)new Opt(n)).ToArray());
+            cbAOut.SelectedIndex = cfg.AudioOut == "" ? 0 : Math.Max(0, Array.FindIndex(ao, n => n.Contains(cfg.AudioOut, StringComparison.OrdinalIgnoreCase)) + 1); cbAOut.Enabled = true;
+            audioFilled = true;
+        }
+        loading = false;
+    }
+    void OnAudioNames()
+    {
+        AudioNames.Loaded -= OnAudioNames;
+        if (IsDisposed) return;
+        void Do() { if (IsDisposed) return; FillAudio(); if (IsHandleCreated) Relayout(false); page.Invalidate(); }
+        if (IsHandleCreated) BeginInvoke(Do); else Do();
     }
 
     Toggle Tog(Func<bool> get, Action<bool> set, bool restart = false, bool layout = false)
@@ -255,19 +284,56 @@ sealed class SettingsForm : Form
     {
         base.OnLoad(e);
         Relayout(true);
+        if (!Preview) Place();
+    }
+
+    // Centred over the owner (or the work area), clamped to the screen
+    void Place()
+    {
         var wa = Screen.FromControl(Owner ?? (Control)this).WorkingArea;
         var anchor = Owner != null && Owner.WindowState != FormWindowState.Minimized ? Owner.Bounds : wa;
-        if (Preview) return;
         Location = new Point(Math.Clamp(anchor.X + (anchor.Width - Width) / 2, wa.X, Math.Max(wa.X, wa.Right - Width)), Math.Clamp(anchor.Y + (anchor.Height - Height) / 2, wa.Y, Math.Max(wa.Y, wa.Bottom - Height)));
-        // fade in while rising a few pixels into place; ends fully opaque
-        int top = Top, rise = (int)(12 * scale);
-        Opacity = 0; Top = top + rise;
-        appear = new Tween(() => { if (IsDisposed) return; float t = appear!.Eased; Opacity = t >= 1 ? 1 : t; Top = top + (int)Math.Round(rise * (1 - t)); }, 170);
+    }
+
+    // Builds the window (handle included) without showing it, so F2 only has to show it
+    // and paints it once into a bitmap, so the first real paint does not pay for JIT and font setup
+    public void Prepare()
+    {
+        _ = Handle; Relayout(true);
+        using (var bmp = new Bitmap(page.Width, page.Height)) page.DrawToBitmap(bmp, new Rectangle(Point.Empty, page.Size));
+        // one show and hide far off every screen (nothing visible, no focus): the child windows get their handles now
+        var at = Location; quiet = true; Opacity = 0; Location = new Point(-20000, -20000);
+        Show(Owner); Application.DoEvents(); Hide();
+        quiet = false; Opacity = 1; Location = at;
+    }
+    bool quiet;
+
+    // Shows the (pre-built) window: current values first, then a short fade in while rising a few pixels into place
+    public void Reveal()
+    {
+        if (Visible) { Activate(); return; }
+        Fill(); Sync();
+        _ = Handle;
+        Relayout(false);
+        if (!Preview) // the preview/bench modes keep it where they put it, fully opaque
+        {
+            Place();
+            int top = Top, rise = (int)(12 * scale);
+            Opacity = 0; Top = top + rise;
+            appear = new Tween(() => { if (IsDisposed) return; float t = appear!.Eased; Opacity = t >= 1 ? 1 : t; Top = top + (int)Math.Round(rise * (1 - t)); }, 170);
+        }
+        refresh.Start();
+        Show(Owner);
     }
     Tween? appear;
     protected override void OnShown(EventArgs e) { base.OnShown(e); appear?.To(1); }
-    protected override void OnDpiChanged(DpiChangedEventArgs e) { base.OnDpiChanged(e); if (forcedScale <= 0) Relayout(true); }
-    protected override bool ShowWithoutActivation => Preview;
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (HideOnClose && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; refresh.Stop(); Hide(); return; }
+        base.OnFormClosing(e);
+    }
+    protected override void OnDpiChanged(DpiChangedEventArgs e) { base.OnDpiChanged(e); if (forcedScale <= 0) { Relayout(true); if (Visible && appear is { Value: >= 1 }) Place(); } }
+    protected override bool ShowWithoutActivation => Preview || quiet;
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.Escape) { Close(); return true; }

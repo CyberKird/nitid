@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Vortice.D3DCompiler;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -200,6 +201,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
     // No signal: a flip-model window that never presents is invisible, so show black. Capture thread only.
     public void Black()
     {
+        lastKind = 0; lastPresent = Stopwatch.GetTimestamp();
         Resize();
         ctx.OMSetRenderTargets(rtv!);
         ctx.ClearRenderTargetView(rtv!, new Vortice.Mathematics.Color4(0f, 0f, 0f, 1f));
@@ -210,6 +212,7 @@ float4 PSYl(V i) : SV_Target { return Yuy(i, 2); }";
     // Called only from the capture thread; data = YUY2 (packed) or NV12 (Y plane then interleaved UV)
     public void Draw(IntPtr data, int pitch, int fw, int fh, bool yuy2)
     {
+        lastKind = 1; lastFw = fw; lastFh = fh; lastYuy2 = yuy2; lastPresent = Stopwatch.GetTimestamp();
         Textures(fw, fh, yuy2);
         Resize();
         Upload(data, pitch, fh, yuy2);
@@ -508,10 +511,23 @@ float4 PSSl(V i) : SV_Target { return Scale(i, 2); }";
     public void PresentImage(int image) { DrawImage(image); Flip(); }
 
     // Paced presents in two steps: draw into the back buffer a little early, then only Flip at the exact time (a short call)
-    public void Flip() => sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing);
+    public void Flip() { lastPresent = Stopwatch.GetTimestamp(); sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing); }
+
+    // Idle presenting: when no frame has been presented for idleMs (no signal, the card stalled), show the last picture (or
+    // black) again with the current overlay and settings, so the window and its overlay stay alive. Call under Gate.
+    long lastPresent; int lastKind, lastFw, lastFh, lastImage = -1; bool lastYuy2;
+    public bool Repaint(int idleMs)
+    {
+        if ((Stopwatch.GetTimestamp() - Volatile.Read(ref lastPresent)) * 1000 / Stopwatch.Frequency < idleMs) return false;
+        if (lastKind == 1 && yTex != null) { lastPresent = Stopwatch.GetTimestamp(); Resize(); DirectBlit(rtv!, bw, bh, lastFw, lastFh, lastYuy2, Scaler); DrawOverlay(); sc.Present(Vsync ? 1u : 0u, Vsync ? PresentFlags.None : PresentFlags.AllowTearing); }
+        else if (lastKind == 2 && lastImage >= 0) { DrawImage(lastImage); Flip(); }
+        else Black();
+        return true;
+    }
 
     public void DrawImage(int image)
     {
+        lastKind = 2; lastImage = image;
         Resize();
         float s = Math.Min((float)bw / rw, (float)bh / rh);
         int dw = (int)(rw * s), dh = (int)(rh * s);

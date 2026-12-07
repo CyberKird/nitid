@@ -25,6 +25,8 @@ static class Program
         if (args.Length >= 1 && args[0] == "--fidtest") { Environment.ExitCode = FidTest.Run(args); return; }
         if (args.Length >= 3 && args[0] == "--scaletest") { ScaleTest.Run(args[1], args[2]); return; }
         if (args.Length >= 3 && args[0] == "--looktest") { LookTest.Run(args[1], args[2], args.Length >= 4 ? args[3] : ""); return; }
+        if (args.Length >= 1 && args[0] == "--uibench") { UiBench.Run(); return; }
+        if (args.Length >= 1 && args[0] == "--idletest") { Environment.ExitCode = UiBench.IdleTest(); return; }
         if (args.Length >= 2 && args[0] == "--settingspreview") { SettingsPreview.Run(args); return; }
         if (args.Length >= 1 && args[0] == "--displayinfo")
         {
@@ -105,10 +107,13 @@ sealed class PreviewForm : Form
         MouseMove += (_, _) => { Cursor = Cursors.Default; idle.Stop(); idle.Start(); };
         DoubleClick += (_, _) => { if (MaskEditor.Editing) return; cfg.Fullscreen = !cfg.Fullscreen; Apply(false, true); };
 
+        saveSoon.Tick += (_, _) => { saveSoon.Stop(); cfg.Save(); };
         ApplyMode();
         Renderer.Waitable = cfg.WaitableSwapChain; LatLog.Marker = cfg.LatencyMarker; LatLog.Enable(cfg.LatencyLog);
         renderer = new Renderer(Handle, ClientSize.Width, ClientSize.Height) { Vsync = cfg.Vsync, Scaler = cfg.Scaler, Sharpness = cfg.FsrSharpness, CnnSharpen = cfg.CnnSharpen, ChromaCubic = cfg.ChromaCubic, Denoise = cfg.Denoise }; Looks.Push(renderer, cfg);
         DisplayClock.Start(renderer.Output);
+        AudioNames.Start(() => Volatile.Read(ref firstFrameTick) != 0 && Environment.TickCount64 - Volatile.Read(ref firstFrameTick) > 6000); // device names for F2, read once in the background
+        new Thread(IdlePresenter) { IsBackground = true, Name = "idle presenter" }.Start();
         RestartAudio();
         thread = new Thread(CaptureLoop) { IsBackground = true, Name = "capture" };
         thread.Start();
@@ -136,13 +141,16 @@ sealed class PreviewForm : Form
         LatLog.Marker = cfg.LatencyMarker; LatLog.Enable(cfg.LatencyLog);
         renderer.Scaler = cfg.Scaler;
         renderer.Sharpness = cfg.FsrSharpness; if (!MaskEditor.Editing) renderer.Masks = MaskEditor.Active(cfg);
-        renderer.CnnSharpen = cfg.CnnSharpen; renderer.ChromaCubic = cfg.ChromaCubic; renderer.Denoise = cfg.Denoise; Looks.Push(renderer, cfg); DisplayMode.Match(TargetScreen.DeviceName, cfg.MatchRefresh && cfg.Fullscreen ? (!cfg.FrameGen ? 60 : cfg.Auto ? 120 : Settings.ValidRate(cfg.OutputRate)) : 0);
+        renderer.CnnSharpen = cfg.CnnSharpen; renderer.ChromaCubic = cfg.ChromaCubic; renderer.Denoise = cfg.Denoise; Looks.Push(renderer, cfg);
+        int matchFps = cfg.MatchRefresh && cfg.Fullscreen ? (!cfg.FrameGen ? 60 : cfg.Auto ? 120 : Settings.ValidRate(cfg.OutputRate)) : 0;
+        if (matchFps != lastMatchFps || cfg.Monitor != lastMatchMonitor) { lastMatchFps = matchFps; lastMatchMonitor = cfg.Monitor; DisplayMode.Match(TargetScreen.DeviceName, matchFps); }
         renderer.Exclusive = cfg.Exclusive && cfg.Fullscreen && Form.ActiveForm == this;
         RestartAudio();
         if (relayout) ApplyMode(); else { TopMost = cfg.TopMost; UpdateHud(); }
         if (restartDevice) restart = true;
-        cfg.Save();
+        SaveSoon();
     }
+    int lastMatchFps = -1; string lastMatchMonitor = "?"; // DisplayMode.Match only when what it matches changed (it also looks the monitor up)
 
     public static readonly string[] ScalerNames = ["bicubic", "pixel-exact", "bilinear", "FSR 1", "AI 2x"];
     static readonly int[] ScalerOrder = [3, 4, 0, 1, 2]; // S cycles FSR 1 -> AI 2x -> bicubic -> pixel-exact -> bilinear
@@ -180,12 +188,19 @@ sealed class PreviewForm : Form
         });
     }
 
-    void OpenSettings()
+    // The settings window is built hidden a moment after start, so F2 only shows it (closing hides it again)
+    SettingsForm Settings_()
     {
-        if (settings is { IsDisposed: false }) { settings.Activate(); return; }
-        settings = new SettingsForm(cfg, () => devices, () => formats, Apply);
-        settings.Show(this);
+        if (settings is not { IsDisposed: false })
+            settings = new SettingsForm(cfg, () => devices, () => formats, Apply) { Owner = this, HideOnClose = true };
+        return settings;
     }
+    void OpenSettings() => Settings_().Reveal();
+    void PrepareSettings() { if (running && !IsDisposed) Settings_().Prepare(); }
+
+    // A setting changed: save it a moment later, once (a held key or a dragged slider changed it many times)
+    readonly System.Windows.Forms.Timer saveSoon = new() { Interval = 400 };
+    void SaveSoon() { saveSoon.Stop(); saveSoon.Start(); }
 
     // What the picture shows on top: the mask editor's hint, else a problem/status card in the middle (with how to fix it,
     // and its technical detail when stats are on), else the first-run tip, else the stats. Rasterised only when it changes.
@@ -219,6 +234,9 @@ sealed class PreviewForm : Form
         base.OnShown(e);
         TopMost = true; TopMost = cfg.TopMost; Activate(); // a freshly started process may not get foreground rights
         UpdateHud();
+        var warm = new System.Windows.Forms.Timer { Interval = 2500 }; // build the F2 window while nothing happens
+        warm.Tick += (_, _) => { warm.Stop(); warm.Dispose(); PrepareSettings(); };
+        warm.Start();
         if (tip == "") return;
         var t = new System.Windows.Forms.Timer { Interval = 12000 }; // the welcome tip stays a while, then goes for good
         t.Tick += (_, _) => { t.Stop(); t.Dispose(); tip = ""; UpdateHud(); };
@@ -269,6 +287,7 @@ sealed class PreviewForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         running = false;
+        if (saveSoon.Enabled) { saveSoon.Stop(); cfg.Save(); }
         lock (audioLock) audio?.Dispose();
         Thread.Sleep(500); // let the card's audio stream settle before the video stream is torn down
         thread.Join(1500);
@@ -286,6 +305,20 @@ sealed class PreviewForm : Form
         float ms = (float)delayMs;
         videoDelay = videoDelay < 0 ? ms : videoDelay + (ms - videoDelay) * 0.05f;
     }
+    // No new picture for 100 ms (no signal, a stalled card, a paused game): show the last one again at about 30 Hz so the
+    // overlay, status card and setting changes still appear. Never runs while frames arrive (it needs the idle time first),
+    // and not with "Skip repeated frames" (there a still picture is deliberately not presented again).
+    void IdlePresenter()
+    {
+        while (running)
+        {
+            Thread.Sleep(33);
+            if (cfg.SkipDupes || !Visible) continue;
+            if (!Monitor.TryEnter(renderer.Gate)) continue;
+            try { renderer.Repaint(100); } catch { } finally { Monitor.Exit(renderer.Gate); }
+        }
+    }
+
     // Capture thread: ReadSample -> upload -> draw -> present, no queue, always the newest frame
     void CaptureLoop()
     {

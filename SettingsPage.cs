@@ -46,11 +46,21 @@ sealed class SettingsPage : Control
     public int FieldW => ColW - 2 * PadX;
     int PadX => P(18);
     int PadY => P(14);
-    static int H(Font f) => TextRenderer.MeasureText("Ag", f, Size.Empty, TextFormatFlags.NoPadding).Height;
-    static int W(string s, Font f) => TextRenderer.MeasureText(s, f, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+    // Text sizes are asked for on every paint of every row: measured once per (text, font, width) until the fonts change
+    static readonly Dictionary<(string, Font, int), int> measured = [];
+    static int Measured(string s, Font f, int w, Func<int> measure)
+    {
+        var k = (s, f, w);
+        if (!measured.TryGetValue(k, out int v)) measured[k] = v = measure();
+        return v;
+    }
+    static int H(Font f) => Measured("Ag", f, -1, () => TextRenderer.MeasureText("Ag", f, Size.Empty, TextFormatFlags.NoPadding).Height);
+    static int W(string s, Font f) => Measured(s, f, -2, () => TextRenderer.MeasureText(s, f, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width);
+    static int HintH(string s, Font f, int w) => Measured(s, f, w, () => TextRenderer.MeasureText(s, f, new Size(w, int.MaxValue), Flow).Height);
 
     public void MakeFonts()
     {
+        measured.Clear();
         foreach (var f in new[] { fTitle, fSub, fHead, fRow, fHint, fKey, EditorFont, DetailFont }) f?.Dispose();
         fTitle = Theme.Semibold(24, S); fSub = Theme.Regular(13, S); fHead = Theme.Semibold(15, S);
         fRow = Theme.Regular(14.5f, S); fHint = Theme.Regular(12.5f, S); fKey = Theme.Semibold(11, S);
@@ -90,7 +100,7 @@ sealed class SettingsPage : Control
                 if (r.Expander) textH = H(fRow);
                 else
                 {
-                    int hint = r.AllHints().Where(h => h != "").Select(h => TextRenderer.MeasureText(h, fHint, new Size(TextW(r), int.MaxValue), Flow).Height).DefaultIfEmpty(0).Max();
+                    int hint = r.AllHints().Where(h => h != "").Select(h => HintH(h, fHint, TextW(r))).DefaultIfEmpty(0).Max();
                     textH = H(fRow) + (hint > 0 ? P(3) + hint : 0);
                 }
                 var es = r.Editor == null ? Size.Empty : EditorSize(r.Editor);
@@ -170,12 +180,12 @@ sealed class SettingsPage : Control
         bool enabled = r.Editor?.Enabled ?? true;
         string hint = r.HintNow();
         int th = H(fRow);
-        int block = th + (hint == "" ? 0 : P(3) + TextRenderer.MeasureText(hint, fHint, new Size(tw, int.MaxValue), Flow).Height);
+        int block = th + (hint == "" ? 0 : P(3) + HintH(hint, fHint, tw));
         int y = r.Bounds.Y + PadY + (Stacked(r) || r.Editor == null ? 0 : Math.Max(0, (EditorSize(r.Editor).Height - block) / 2));
         int titleW = Math.Min(W(r.Title, fRow), tw);
         TextRenderer.DrawText(g, r.Title, fRow, new Rectangle(x, y, titleW, th), enabled ? Theme.Text : Theme.Faint, back, One);
         if (r.Key != "") KeyCap(g, r.Key, x + titleW + P(8), y + th / 2, back);
-        if (hint != "") TextRenderer.DrawText(g, hint, fHint, new Rectangle(x, y + th + P(3), tw, TextRenderer.MeasureText(hint, fHint, new Size(tw, int.MaxValue), Flow).Height), enabled ? Theme.Dim : Theme.Faint, back, Flow);
+        if (hint != "") TextRenderer.DrawText(g, hint, fHint, new Rectangle(x, y + th + P(3), tw, HintH(hint, fHint, tw)), enabled ? Theme.Dim : Theme.Faint, back, Flow);
     }
 
     // Small outlined key cap: the preview's keyboard shortcut for this setting

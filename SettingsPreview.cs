@@ -16,6 +16,7 @@ static class SettingsPreview
         var cfg = new Settings { Auto = true, FrameGen = true, OutputRate = 90, Stats = true, Look = Looks.Faithful, FgBestQuality = args.Contains("advanced") };
         string[] devs = ["Game Capture HD60 S", "OBS Virtual Camera"];
         Fmt[] fmts = [new("a", "1920x1080 60 fps NV12"), new("b", "1920x1080 60 fps YUY2"), new("c", "1280x720 60 fps NV12")];
+        AudioNames.Start(); while (!AudioNames.Ready) Thread.Sleep(5); // the screenshot shows the real lists
         var form = new SettingsForm(cfg, () => devs, () => fmts, (_, _) => { }, scale) { Preview = true };
         form.Location = new Point(-20000, -20000);
         form.Show();
