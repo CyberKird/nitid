@@ -31,9 +31,10 @@ const TITLE: &str = "Nitid";
 /// Posted to the video window: commands are waiting; the text over the picture may have changed
 const WM_COMMANDS: u32 = WM_APP + 1;
 const WM_HUD: u32 = WM_APP + 2;
-/// Timers: hide the cursor, end the welcome tip
+/// Timers: hide the cursor, end the welcome tip, the monitors have settled after a change
 const T_CURSOR: usize = 1;
 const T_TIP: usize = 2;
+const T_MONITORS: usize = 3;
 /// The scalers in the order S goes through them: FSR 1 -> AI 2x -> bicubic -> pixel-exact -> bilinear
 const SCALER_ORDER: [i32; 5] = [3, 4, 0, 1, 2];
 
@@ -343,8 +344,8 @@ struct Window {
     double_click: Cell<bool>,
     top_most: Cell<bool>,
     lut: RefCell<String>,
-    /// display_mode::match_rate only when what it matches changed (it also looks the monitor up)
-    matched: RefCell<Option<(i32, String)>>,
+    /// the monitors when the window was last put in its place
+    monitors: RefCell<Vec<display_mode::Screen>>,
 }
 
 /// The window thread. clip: --enginetest, frames from a file instead of a card, and the window is never shown.
@@ -367,7 +368,7 @@ pub fn run(sh: Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) {
     }
 }
 
-fn create_window(cfg: &Settings) -> windows::core::Result<HWND> {
+fn create_window(place: RECT) -> windows::core::Result<HWND> {
     unsafe {
         let module: HINSTANCE = GetModuleHandleW(None)?.into();
         let exe = wide(&std::env::current_exe().unwrap_or_default().to_string_lossy());
@@ -384,7 +385,7 @@ fn create_window(cfg: &Settings) -> windows::core::Result<HWND> {
             ..Default::default()
         };
         RegisterClassExW(&class);
-        let r = target_rect(cfg);
+        let r = place;
         let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
         CreateWindowExW(
             WS_EX_APPWINDOW, class.lpszClassName, w!("Nitid"), style, r.left, r.top, r.right - r.left, r.bottom - r.top, None,
@@ -394,8 +395,13 @@ fn create_window(cfg: &Settings) -> windows::core::Result<HWND> {
 }
 
 fn open(sh: &Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) -> anyhow::Result<()> {
+    let screen = target_screen(sh);
     let cfg = sh.settings();
-    let hwnd = create_window(&cfg)?;
+    if clip.is_none() {
+        // now, before there is a window or an open card: a mode change blanks the screen
+        match_refresh(&cfg, screen.as_ref());
+    }
+    let hwnd = create_window(target_rect(&cfg, screen.as_ref()))?;
     let (w, h) = client_size(hwnd);
     let r = Arc::new(Renderer::new(hwnd, w, h, cfg.waitable_swap_chain)?);
     lat_log::set_marker(cfg.latency_marker);
@@ -417,7 +423,7 @@ fn open(sh: &Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) -> anyhow
         double_click: Cell::new(false),
         top_most: Cell::new(cfg.top_most),
         lut: RefCell::default(),
-        matched: RefCell::new(None),
+        monitors: RefCell::new(display_mode::screens()),
     }));
     win.push_picture(&cfg);
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, win as *const Window as isize) };
@@ -463,16 +469,37 @@ fn client_size(hwnd: HWND) -> (i32, i32) {
     (r.right, r.bottom)
 }
 
-/// The chosen monitor; auto = the secondary one (the user games on the primary one), else the primary
-fn target_screen(cfg: &Settings) -> Option<display_mode::Screen> {
-    let all = display_mode::screens();
-    let find = |f: &dyn Fn(&display_mode::Screen) -> bool| all.iter().find(|s| f(s)).cloned();
-    find(&|s| s.device == cfg.monitor).or_else(|| find(&|s| !s.primary)).or_else(|| find(&|_| true))
+/// The chosen monitor (display_mode::pick); keeps the settings up to date with what Windows calls it now
+fn target_screen(sh: &Shared) -> Option<display_mode::Screen> {
+    let with_id = |s: display_mode::Screen| {
+        let id = display_mode::monitor_id(&s.device);
+        (s, id)
+    };
+    let all: Vec<_> = display_mode::screens().into_iter().map(with_id).collect();
+    let cfg = sh.settings();
+    let (screen, new) = display_mode::pick(&all, &cfg.monitor, &cfg.monitor_id);
+    if let Some((monitor, id)) = new {
+        sh.change(|s| (s.monitor, s.monitor_id) = (monitor, id));
+    }
+    screen
+}
+
+/// The monitor to a multiple of the output rate, or back to its own (display_mode.rs does it only when that changes)
+fn match_refresh(cfg: &Settings, screen: Option<&display_mode::Screen>) {
+    let fps = match (cfg.match_refresh && cfg.fullscreen, cfg.frame_gen, cfg.auto) {
+        (false, ..) => 0,
+        (_, false, _) => 60,
+        (_, _, true) => 120,
+        _ => valid_rate(cfg.output_rate),
+    };
+    if let Some(s) = screen {
+        display_mode::match_rate(&s.device, fps);
+    }
 }
 
 /// Fullscreen, or an exact 1920x1080 borderless window (not exclusive fullscreen) so Lossless Scaling can capture it
-fn target_rect(cfg: &Settings) -> RECT {
-    let r = target_screen(cfg).map_or(RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, |s| s.rect);
+fn target_rect(cfg: &Settings, screen: Option<&display_mode::Screen>) -> RECT {
+    let r = screen.map_or(RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, |s| s.rect);
     if cfg.fullscreen {
         return r;
     }
@@ -548,6 +575,23 @@ impl Window {
                 let _ = unsafe { KillTimer(Some(self.hwnd), T_TIP) };
                 self.tip.set("");
                 self.update_hud();
+            }
+            // Several of these come while Windows moves things around, and one for every change of the refresh rate, our own
+            // too: look once it is quiet
+            WM_DISPLAYCHANGE => {
+                unsafe { SetTimer(Some(self.hwnd), T_MONITORS, 700, None) };
+                return None;
+            }
+            WM_TIMER if wp.0 == T_MONITORS => {
+                unsafe {
+                    if IsIconic(self.hwnd).as_bool() {
+                        return Some(LRESULT(0)); // the timer goes on until the window is back
+                    }
+                    let _ = KillTimer(Some(self.hwnd), T_MONITORS);
+                }
+                if self.sh.running() && *self.monitors.borrow() != display_mode::screens() {
+                    self.settle(&self.sh.settings(), true);
+                }
             }
             WM_MOUSEMOVE => {
                 if self.cursor_hidden.replace(false) {
@@ -647,50 +691,6 @@ impl Window {
         if !self.masks.borrow().editing {
             *lock(&c.masks) = mask_editor::active(cfg);
         }
-    }
-
-    /// Single entry point for every setting change: push it to the renderer, the window, the audio and the monitor
-    fn apply(&self, restart_device: bool, relayout: bool) {
-        if !self.sh.running() {
-            return;
-        }
-        let cfg = self.sh.settings();
-        lat_log::set_marker(cfg.latency_marker);
-        lat_log::enable(cfg.latency_log);
-        self.push_picture(&cfg);
-        let fps = match (cfg.match_refresh && cfg.fullscreen, cfg.frame_gen, cfg.auto) {
-            (false, ..) => 0,
-            (_, false, _) => 60,
-            (_, _, true) => 120,
-            _ => valid_rate(cfg.output_rate),
-        };
-        let wish = Some((fps, cfg.monitor.clone()));
-        if *self.matched.borrow() != wish {
-            self.matched.replace(wish);
-            if let Some(s) = target_screen(&cfg) {
-                display_mode::match_rate(&s.device, fps);
-            }
-        }
-        let active = unsafe { GetForegroundWindow() } == self.hwnd;
-        self.r.ctl.exclusive.store(cfg.exclusive && cfg.fullscreen && active, Release);
-        if self.top_most.replace(cfg.top_most) != cfg.top_most {
-            place(self.hwnd, cfg.top_most);
-        }
-        if relayout {
-            let r = target_rect(&cfg);
-            let (w, h) = (r.right - r.left, r.bottom - r.top);
-            let _ = unsafe { SetWindowPos(self.hwnd, None, r.left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
-        }
-        self.update_hud();
-        if restart_device {
-            self.sh.restart.store(true, Release);
-        }
-    }
-
-    /// What the picture shows on top: the mask editor's hint, else a problem/status card in the middle (with how to fix it,
-    /// and its technical detail when stats are on), else the first-run tip, else the stats. Rasterised only when it changes.
-    /// Drawn in the picture: a window on top would stop FreeSync.
-    fn update_hud(&self) {
         c.redraw.store(true, Release);
     }
 
@@ -708,6 +708,33 @@ impl Window {
             let (w, h) = (want.right - want.left, want.bottom - want.top);
             let _ = unsafe { SetWindowPos(self.hwnd, None, want.left, want.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
         }
+    }
+
+    /// Single entry point for every setting change: push it to the renderer, the window, the audio and the monitor
+    fn apply(&self, restart_device: bool, relayout: bool) {
+        if !self.sh.running() {
+            return;
+        }
+        let cfg = self.sh.settings();
+        lat_log::set_marker(cfg.latency_marker);
+        lat_log::enable(cfg.latency_log);
+        self.push_picture(&cfg);
+        let active = unsafe { GetForegroundWindow() } == self.hwnd;
+        self.r.ctl.exclusive.store(cfg.exclusive && cfg.fullscreen && active, Release);
+        if self.top_most.replace(cfg.top_most) != cfg.top_most {
+            place(self.hwnd, cfg.top_most);
+        }
+        self.settle(&cfg, relayout);
+        self.update_hud();
+        if restart_device {
+            self.sh.restart.store(true, Release);
+        }
+    }
+
+    /// What the picture shows on top: the mask editor's hint, else a problem/status card in the middle (with how to fix it,
+    /// and its technical detail when stats are on), else the first-run tip, else the stats. Rasterised only when it changes.
+    /// Drawn in the picture: a window on top would stop FreeSync.
+    fn update_hud(&self) {
         let cfg = self.sh.settings();
         let status = lock(&self.sh.status).clone();
         let stats = if cfg.stats { lock(&self.sh.stats).clone() } else { String::new() };
@@ -772,6 +799,7 @@ impl Window {
         drop(m);
         *lock(&self.r.ctl.mask_edit) = drawn;
         *lock(&self.r.ctl.masks) = used;
+        self.r.ctl.redraw.store(true, Release);
         self.update_hud();
     }
 
@@ -792,6 +820,7 @@ impl Window {
             p.stop();
         }
         lat_log::enable(false); // writes the summary
+        stats_log::flush();
         // Tell the app first: hiding the window hands the focus to one of its windows, which would wait for the app's
         // thread while that waits here.
         self.sh.close_done();
@@ -799,7 +828,6 @@ impl Window {
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
     }
 }
-        self.r.ctl.redraw.store(true, Release);
 
 #[cfg(test)]
 mod tests {
@@ -835,7 +863,6 @@ mod tests {
         assert!(after(Action::ToggleAuto, &g).auto);
         assert_eq!(after(Action::CyclePace, &Settings { pace_mode: 2, ..s.clone() }).pace_mode, 0);
         assert!(changed_by(Action::LosslessScalingWindow, &s).unwrap().1);
-        stats_log::flush();
         assert!(changed_by(Action::Quit, &s).is_none());
     }
 }

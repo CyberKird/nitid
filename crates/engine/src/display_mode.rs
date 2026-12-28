@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
 use windows::core::{BOOL, PCWSTR};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +46,45 @@ pub fn screens() -> Vec<Screen> {
     list
 }
 
+/// What Windows knows a monitor by: \\?\DISPLAY#<model>#<where it is plugged in>#{...}. \\.\DISPLAY2 is only a number that
+/// is given out again when monitors come and go. "" when there is none.
+pub fn monitor_id(device: &str) -> String {
+    let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+    let found = unsafe { EnumDisplayDevicesW(PCWSTR(wide(device).as_ptr()), 0, &mut d, EDD_GET_DEVICE_INTERFACE_NAME) };
+    if found.as_bool() { from_wide(&d.DeviceID) } else { String::new() }
+}
+
+/// The monitor of the settings among all of them (with their ids), and Settings (monitor, monitor_id) when they should be
+/// written anew. saved = Settings::monitor_id, "<device>|<id>": it counts only while <device> is what Settings::monitor
+/// says, so a settings.json without it, --monitor and the settings window all just set the device.
+pub fn pick(all: &[(Screen, String)], monitor: &str, saved: &str) -> (Option<Screen>, Option<(String, String)>) {
+    let find = |f: &dyn Fn(&(Screen, String)) -> bool| all.iter().find(|s| f(s));
+    // auto = the secondary monitor (the user games on the primary one), else the primary
+    let auto = || find(&|s| !s.0.primary).or_else(|| all.first()).map(|s| s.0.clone());
+    if monitor.is_empty() {
+        return (auto(), None);
+    }
+    let pair = |s: &(Screen, String)| (s.0.device.clone(), format!("{}|{}", s.0.device, s.1));
+    let id = saved.split_once('|').filter(|(d, id)| *d == monitor && !id.is_empty()).map(|(_, id)| id);
+    let Some(id) = id else {
+        let s = find(&|s| s.0.device == monitor);
+        return (s.map(|s| s.0.clone()).or_else(auto), s.filter(|s| !s.1.is_empty()).map(pair));
+    };
+    if let Some(s) = find(&|s| s.1 == id) {
+        return (Some(s.0.clone()), (s.0.device != monitor).then(|| pair(s))); // Windows has numbered them anew
+    }
+    // plugged into another socket: the only one of that model. Else it is not there now, and the choice stays for when it
+    // comes back.
+    fn model(id: &str) -> &str {
+        id.split('#').nth(1).unwrap_or("")
+    }
+    let mut same = all.iter().filter(|s| !model(id).is_empty() && model(&s.1) == model(id));
+    match (same.next(), same.next()) {
+        (Some(s), None) => (Some(s.0.clone()), None),
+        _ => (auto(), None),
+    }
+}
+
 struct State {
     /// device we set a temporary mode on
     changed: Option<String>,
@@ -52,6 +92,8 @@ struct State {
     note: String,
     logged: Option<String>,
     last_cap: f64,
+    /// what the last full look left behind; the same again needs no new look
+    seen: Option<Look>,
 }
 
 /// The wish, the refresh the monitor runs at and the one saved in Windows, and the measured capture rate
@@ -97,12 +139,15 @@ pub fn match_rate(device: &str, fps: i32) {
 impl State {
     fn apply(&mut self) {
         let Some((device, fps)) = self.key.clone() else { return };
+        if self.seen.as_ref().is_some_and(|s| *s == look(&device, fps)) {
+            return; // the 3 s check: everything as it was left
+        }
         // published at the end only: the 3 s re-check briefly read "not matched" mid-way and the pacing switched grids and
         // back every 3 s (each a jump), live
         let ok = self.set(&device, fps);
         MATCHED.store(ok, Ordering::Release);
-    /// what the last full look left behind; the same again needs no new look
-    seen: Option<Look>,
+        // a refused mode is asked for again every 3 s
+        self.seen = (ok || !self.note.starts_with("could not")).then(|| look(&device, fps));
         if self.logged.as_ref() != Some(&self.note) {
             let what = if self.note.is_empty() { "as set in Windows" } else { &self.note };
             stats_log::pacing(&format!("refresh: {what} ({device}|{fps})"));
@@ -139,15 +184,10 @@ impl State {
         // (each mode change blanks the screen; a restart used to cost three: back to 144, 120, then 119.88)
         let cap_file = data_dir().join("capture-hz.txt");
         let mut cap = capture_hz();
-        if self.seen.as_ref().is_some_and(|s| *s == look(&device, fps)) {
-            return; // the 3 s check: everything as it was left
-        }
         if cap > 20.0 {
             if (cap - self.last_cap).abs() > 0.005 {
                 let _ = std::fs::write(&cap_file, format!("{cap:.3}"));
                 self.last_cap = cap;
-        // a refused mode is asked for again every 3 s
-        self.seen = (ok || !self.note.starts_with("could not")).then(|| look(&device, fps));
             }
         } else {
             if self.last_cap == 0.0 {
@@ -221,6 +261,30 @@ pub fn print(device: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn monitors_are_found_again() {
+        use super::*;
+        let all = |l: &[(&str, &str)]| -> Vec<(Screen, String)> {
+            let one = |(i, (d, id)): (usize, &(&str, &str))| (Screen { device: d.to_string(), rect: RECT::default(), primary: i == 0 }, id.to_string());
+            l.iter().enumerate().map(one).collect()
+        };
+        let on = |l: &[(Screen, String)], m: &str, saved: &str| {
+            let (s, new) = pick(l, m, saved);
+            (s.map(|s| s.device).unwrap_or_default(), new)
+        };
+        let now = all(&[("D1", "x#LG#1"), ("D2", "x#DELL#2"), ("D3", "x#DELL#3")]);
+        let new = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(on(&now, "", ""), ("D2".into(), None), "auto: not the primary one");
+        assert_eq!(on(&now, "D3", ""), ("D3".into(), new("D3", "D3|x#DELL#3")), "an old settings.json gets the id");
+        assert_eq!(on(&now, "D3", "D3|x#DELL#3"), ("D3".into(), None));
+        assert_eq!(on(&now, "D2", "D3|x#DELL#3"), ("D2".into(), new("D2", "D2|x#DELL#2")), "another choice was made");
+        assert_eq!(on(&now, "D2", "D2|x#LG#1"), ("D1".into(), new("D1", "D1|x#LG#1")), "numbered anew");
+        assert_eq!(on(&now, "D2", "D2|x#LG#9"), ("D1".into(), None), "another socket");
+        assert_eq!(on(&now, "D2", "D2|x#DELL#9"), ("D2".into(), None), "two of that model: auto");
+        assert_eq!(on(&now[..1], "D2", "D2|x#DELL#2"), ("D1".into(), None), "gone: the one that is left, and nothing saved");
+        assert_eq!(on(&now, "D9", ""), ("D2".into(), None));
+    }
+
     #[test]
     fn capture_rates() {
         assert!(super::is_ntsc(59.94));

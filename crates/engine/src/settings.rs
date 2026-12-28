@@ -46,6 +46,9 @@ pub struct Settings {
     pub video_format: String,
     /// DXGI device name such as \\.\DISPLAY2, "" = auto (secondary monitor)
     pub monitor: String,
+    /// "<device name>|<what Windows knows that monitor by>", written by the engine: finds the monitor again when Windows
+    /// numbers them anew. Counts only while the device name is still the one in `monitor`.
+    pub monitor_id: String,
     pub fullscreen: bool,
     pub vsync: bool,
     pub scaler: i32,
@@ -80,18 +83,19 @@ pub struct Settings {
     pub waitable_swap_chain: bool,
     pub latency_log: bool,
     pub latency_marker: bool,
-    pub top_most: bool,
-}
-
     /// a line of frame generation stats every second in stats.log. Off for new users; an existing settings.json without
     /// the key keeps it.
     pub stats_log: bool,
+    pub top_most: bool,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             device: "HD60".into(),
             video_format: String::new(),
             monitor: String::new(),
+            monitor_id: String::new(),
             fullscreen: true,
             vsync: false,
             scaler: 3,
@@ -126,11 +130,11 @@ impl Default for Settings {
             waitable_swap_chain: false,
             latency_log: false,
             latency_marker: false,
+            stats_log: false,
             top_most: false,
         }
     }
 }
-            stats_log: false,
 
 /// A user coming from the old ElgatoPreview name gets that folder moved over once (Ui.cs, AppData)
 fn move_old_folder() {
@@ -170,13 +174,13 @@ impl Settings {
         if value.get("Auto").is_none() {
             s.auto = false; // existing install: keep what the user had set up
         }
+        if value.get("StatsLog").is_none() {
+            s.stats_log = true;
+        }
         s.output_rate = valid_rate(s.output_rate);
         if !(0..=4).contains(&s.scaler) { s.scaler = 3; }
         if !(0..=2).contains(&s.cap_processing) { s.cap_processing = 0; }
         if !(0..LOOK_NAMES.len() as i32).contains(&s.look) { s.look = LOOK_OFF; }
-        if value.get("StatsLog").is_none() {
-            s.stats_log = true;
-        }
         s.look_amount = if s.look_amount.is_finite() { s.look_amount.clamp(0.0, 1.0) } else { DEFAULT_LOOK_AMOUNT };
         Some(s)
     }

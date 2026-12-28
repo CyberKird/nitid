@@ -223,6 +223,7 @@ fn display_info() -> anyhow::Result<i32> {
     }
     for s in display_mode::screens() {
         display_mode::print(&s.device);
+        println!("  id {}", display_mode::monitor_id(&s.device));
     }
     Ok(0)
 }
@@ -246,7 +247,6 @@ fn idle_test() -> anyhow::Result<i32> {
         c.check(did && after > before, format!("scaler {scaler}: repaints after the idle time (present count {before} -> {after})"));
         c.check(!r.lock().repaint(20.0)?, format!("scaler {scaler}: and then waits again"));
     }
-    Ok(c.result("idletest"))
     // "Skip repeated frames": a still picture stays as it is, a change shows once
     r.lock().draw(&frame)?;
     sleep_ms(120);
@@ -265,4 +265,5 @@ fn idle_test() -> anyhow::Result<i32> {
         c.check(once && !twice, format!("skip repeats: {what} is shown, once"));
     }
     c.check(r.lock().idle(false)?, "without it the still picture is presented again");
+    Ok(c.result("idletest"))
 }
