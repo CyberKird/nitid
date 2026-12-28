@@ -50,7 +50,8 @@ pub fn run(dir: &Path, name: &str, steady: bool) -> anyhow::Result<i32> {
     let truth = r.lock().read_rgb(Which::Cur)?;
     feed(&mut fg, &a)?;
     feed(&mut fg, &b)?;
-    let (ra, rb) = (r.lock().read_rgb(Which::Prev)?, r.lock().read_rgb(Which::Cur)?);
+    let ra = r.lock().read_rgb(Which::Prev)?;
+    let rb = r.lock().read_rgb(Which::Cur)?;
     fg.run(0.5)?;
     warp(&mut fg)?;
     let mid = r.lock().read_rgb(Which::Mid(0))?;
