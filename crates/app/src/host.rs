@@ -9,6 +9,7 @@ pub trait Host {
     fn formats(&self) -> Vec<Fmt>;
     /// (inputs, outputs); both empty while they are still being read
     fn audio_endpoints(&self) -> (Vec<String>, Vec<String>);
+    fn audio_endpoints_ready(&self) -> bool;
     fn lut_files(&self) -> Vec<String>;
     fn window(&self) -> isize;
     fn shutdown(&self);
@@ -29,6 +30,9 @@ impl Host for Engine {
     }
     fn audio_endpoints(&self) -> (Vec<String>, Vec<String>) {
         Engine::audio_endpoints(self)
+    }
+    fn audio_endpoints_ready(&self) -> bool {
+        Engine::audio_endpoints_ready(self)
     }
     fn lut_files(&self) -> Vec<String> {
         Engine::lut_files(self)
@@ -68,6 +72,9 @@ impl Host for Dummy {
             vec!["Game Capture HD60 S Audio (Game Capture HD60 S)".into(), "Microphone (USB Audio)".into()],
             vec!["Digital Output (High Definition Audio Device)".into(), "Speakers (High Definition Audio Device)".into(), "Headphones (USB Audio)".into()],
         )
+    }
+    fn audio_endpoints_ready(&self) -> bool {
+        true
     }
     fn lut_files(&self) -> Vec<String> {
         self.luts.clone()

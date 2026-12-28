@@ -22,7 +22,6 @@ pub struct Ctl {
     pub gpu: Option<Gpu>,
     /// Off for pictures: nothing is written to disk
     pub persist: bool,
-    started: Instant,
     settings: Option<Shown<SettingsView>>,
     list: Option<Shown<PopupView>>,
     menu: Option<Shown<PopupView>>,
@@ -58,7 +57,6 @@ impl Ctl {
             cfg,
             gpu,
             persist: true,
-            started: Instant::now(),
             settings: None,
             list: None,
             menu: None,
@@ -73,8 +71,8 @@ impl Ctl {
 
     pub fn world(&self) -> World {
         let (ins, outs) = self.host.audio_endpoints();
-        // the engine reads the names in the background, at most half a minute after start; empty until then
-        let reading = ins.is_empty() && outs.is_empty() && self.started.elapsed() < Duration::from_secs(45);
+        // the engine reads the names in the background and sends DevicesChanged when they are ready
+        let ready = self.host.audio_endpoints_ready();
         World {
             devices: self.host.devices(),
             formats: self.host.formats().into_iter().map(|f| (f.key, f.label)).collect(),
@@ -85,7 +83,7 @@ impl Ctl {
                     (m.device, opt(title, if m.primary { "The primary monitor." } else { "" }))
                 })
                 .collect(),
-            audio: (!reading).then_some((ins, outs)),
+            audio: ready.then_some((ins, outs)),
             luts: self.host.lut_files(),
         }
     }

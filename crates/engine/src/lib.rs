@@ -35,16 +35,6 @@ use engine::{Command, Shared};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Acquire;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, TRUE};
-use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
-};
-use windows::core::{BOOL, PWSTR, w};
-
 /// A capture format offered by the device: key is what Settings::video_format stores.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fmt {
@@ -100,67 +90,6 @@ pub enum Event {
 /// Some(exit code) means a tool ran and the process should exit with it.
 pub fn run_tool(args: &[String]) -> Option<i32> {
     tools::run(args)
-}
-
-/// The preview's own arguments (Program.cs, PreviewForm): --device <name part>, --monitor <n>, --stats, --ls (start in the
-/// 1080p window)
-pub fn apply_args(s: &mut Settings, args: &[String]) {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--device" => s.device = it.next().cloned().unwrap_or_default(),
-            "--monitor" => {
-                let v = it.next().cloned().unwrap_or_default();
-                s.monitor = if v.parse::<i32>().is_ok() { format!(r"\\.\DISPLAY{v}") } else { v };
-            }
-            "--gpu" => {
-                it.next(); // read by run_tool
-            }
-            "--stats" => s.stats = true,
-            "--ls" => s.fullscreen = false,
-            _ => {}
-        }
-    }
-}
-
-/// One preview at a time (SingleInstance.cs): a second copy cannot open the capture card and only shows black. False = one
-/// is running already (the C# app counts too); its window was brought to the front, this process should exit.
-pub fn claim_single_instance() -> bool {
-    unsafe {
-        let mutex = CreateMutexW(None, true, w!("Local\\Nitid.SingleInstance"));
-        if mutex.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS {
-            return true; // the handle stays open until the process ends
-        }
-        let _ = EnumWindows(Some(raise_other), LPARAM(0));
-        false
-    }
-}
-
-/// The file name of a process's program, lower case
-fn program_of(pid: u32) -> Option<String> {
-    unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let (mut buf, mut n) = ([0u16; 1024], 1024);
-        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n);
-        let _ = CloseHandle(p);
-        r.ok()?;
-        Some(util::from_wide(&buf).rsplit('\\').next()?.to_lowercase())
-    }
-}
-
-/// Brings the main window of another process of the same program to the front
-unsafe extern "system" fn raise_other(h: HWND, _: LPARAM) -> BOOL {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        let me = GetCurrentProcessId();
-        let main = pid != me && IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err();
-        if main && program_of(pid).is_some_and(|n| Some(n) == program_of(me)) {
-            let _ = ShowWindow(h, SW_RESTORE);
-            let _ = SetForegroundWindow(h);
-        }
-    }
-    TRUE
 }
 
 pub struct StartOptions {
@@ -250,17 +179,4 @@ pub fn monitors() -> Vec<(String, String, bool)> {
             (s.device, label, s.primary)
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn arguments() {
-        let mut s = Settings::default();
-        let args: Vec<String> = ["--gpu", "x", "--stats", "--monitor", "2", "--device", "Cam", "--ls"].map(String::from).to_vec();
-        apply_args(&mut s, &args);
-        assert_eq!((s.monitor.as_str(), s.device.as_str(), s.stats, s.fullscreen), (r"\\.\DISPLAY2", "Cam", true, false));
-    }
 }
