@@ -171,26 +171,12 @@ pub struct Capture {
     note: String,
 }
 
+/// The capture thread
 pub fn run(sh: Arc<Shared>, r: Arc<Renderer>) {
     boost_thread();
     mta();
     let _ = unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) };
-    let mut c = Capture {
-        sh: sh.clone(),
-        r,
-        live: None,
-        fg_failed: false,
-        fg_note: String::new(),
-        fg_on: false,
-        test_on: false,
-        auto_on: false,
-        pace: PaceAuto::new(),
-        repeat: RepeatCheck::default(),
-        clock: ArrivalClock::new(),
-        sec: Second::default(),
-        size: (0, 0),
-        note: String::new(),
-    };
+    let mut c = Capture::new(&sh, r);
     while sh.running() {
         let black = c.r.lock().black();
         if let Err(e) = black.and_then(|_| c.device()) {
@@ -204,15 +190,97 @@ pub fn run(sh: Arc<Shared>, r: Arc<Renderer>) {
             sleep_ms(1000);
         }
     }
-    // The present thread stops here; the model, its GPU resources and the renderer are left to the end of the process, as
-    // before: taking them apart while the app closes only adds driver work that can go wrong.
-    if let Some(l) = c.live.take() {
-        l.presenter().stop();
-        std::mem::forget(l);
+    c.end();
+}
+
+/// The same thread for --enginetest: YUY2 1080p frames from a file at 60 Hz, each for two ticks (a 30 fps game), instead of
+/// a card
+pub fn run_clip(sh: Arc<Shared>, r: Arc<Renderer>, clip: Vec<Vec<u8>>) {
+    boost_thread();
+    let mut c = Capture::new(&sh, r);
+    c.begin(1920, 1080);
+    let (start, mut last) = (pacer::now(), pacer::now());
+    for i in 0.. {
+        let cap = start + i as f64 * 1000.0 / 60.0;
+        pacer::wait_until(cap + 1.5);
+        if !sh.running() {
+            break;
+        }
+        let t0 = pacer::now();
+        let arrival = c.arrived(t0, t0 - cap);
+        if let Err(e) = c.show(Frame::packed(&clip[i / 2 % clip.len()], 1920, 1080), arrival) {
+            println!("  capture: {e:#}");
+        }
+        last = c.took(t0, last);
     }
+    c.end();
 }
 
 impl Capture {
+    fn new(sh: &Arc<Shared>, r: Arc<Renderer>) -> Capture {
+        Capture {
+            sh: sh.clone(),
+            r,
+            live: None,
+            fg_failed: false,
+            fg_note: String::new(),
+            fg_on: false,
+            test_on: false,
+            auto_on: false,
+            pace: PaceAuto::new(),
+            repeat: RepeatCheck::default(),
+            clock: ArrivalClock::new(),
+            sec: Second::default(),
+            size: (0, 0),
+            note: String::new(),
+        }
+    }
+
+    /// The present thread stops here; the model, its GPU resources and the renderer are left to the end of the process, as
+    /// before: taking them apart while the app closes only adds driver work that can go wrong.
+    fn end(mut self) {
+        if let Some(l) = self.live.take() {
+            l.presenter().stop();
+            std::mem::forget(l);
+        }
+    }
+
+    /// A device was opened: nothing measured before counts any more
+    fn begin(&mut self, w: i32, h: i32) {
+        self.size = (w, h);
+        self.repeat = RepeatCheck::default();
+        self.clock = ArrivalClock::new();
+        self.sec = Second { start: pacer::now(), ..Default::default() };
+        self.fg_on = false; // the first sample resets the scheduler
+    }
+
+    /// A sample came at t0, age ms after the driver's timestamp (NaN when the clocks do not agree): when it was captured
+    fn arrived(&mut self, t0: f64, age: f64) -> f64 {
+        for since in [&self.sh.first_frame, &self.sh.steady_since] {
+            let _ = since.compare_exchange(0, tick64(), AcqRel, Acquire);
+        }
+        if !age.is_nan() {
+            self.sec.age_sum += age;
+            self.sec.ages += 1;
+        }
+        self.sh.set_status("", "", false);
+        self.clock.arrival(t0, age)
+    }
+
+    /// The sample that came at t0 is handled. last: when the one before it was; returns that moment for this one.
+    fn took(&mut self, t0: f64, last: f64) -> f64 {
+        let now = pacer::now();
+        let s = &mut self.sec;
+        s.worst_gap = s.worst_gap.max(now - last);
+        s.frames += 1;
+        s.app_worst = s.app_worst.max(now - t0);
+        s.app_sum += now - t0;
+        if now - s.start >= 1000.0 {
+            self.second(now);
+        }
+        now
+    }
+
     fn device(&mut self) -> anyhow::Result<()> {
         let sh = self.sh.clone();
         sh.restart.store(false, Release);
@@ -271,13 +339,8 @@ impl Capture {
                 reader.SetCurrentMediaType(VIDEO, None, &nv12)?;
             }
         }
-        self.size = (w, h);
+        self.begin(w, h);
         sh.set_status("Waiting for a signal\nIf this stays, turn on the console and check that its HDMI cable goes into the card's HDMI IN.", "", true);
-        self.repeat = RepeatCheck::default();
-        self.clock = ArrivalClock::new();
-        self.sec = Second { start: pacer::now(), ..Default::default() };
-        // a reopened device starts a new run: the first sample resets the scheduler
-        self.fg_on = false;
         let mut last = pacer::now();
         while sh.running() && !sh.restart.load(Acquire) {
             let (mut flags, mut sample) = (0u32, None);
@@ -288,18 +351,9 @@ impl Capture {
             }
             let Some(sample) = sample else { continue };
             let t0 = pacer::now();
-            for since in [&sh.first_frame, &sh.steady_since] {
-                let _ = since.compare_exchange(0, tick64(), AcqRel, Acquire);
-            }
             // driver age, only when its clock agrees with ours (0..500 ms)
             let age = unsafe { sample.GetSampleTime() }.map_or(f64::NAN, |t| (unsafe { MFGetSystemTime() } - t) as f64 / 10_000.0);
-            let age = if age > 0.0 && age < 500.0 { age } else { f64::NAN };
-            if !age.is_nan() {
-                self.sec.age_sum += age;
-                self.sec.ages += 1;
-            }
-            let arrival = self.clock.arrival(t0, age);
-            sh.set_status("", "", false);
+            let arrival = self.arrived(t0, if age > 0.0 && age < 500.0 { age } else { f64::NAN });
             unsafe {
                 let buf = sample.ConvertToContiguousBuffer()?;
                 let mut data = std::ptr::null_mut();
@@ -318,16 +372,7 @@ impl Capture {
                     r?;
                 }
             }
-            let now = pacer::now();
-            let s = &mut self.sec;
-            s.worst_gap = s.worst_gap.max(now - last);
-            last = now;
-            s.frames += 1;
-            s.app_worst = s.app_worst.max(now - t0);
-            s.app_sum += now - t0;
-            if now - s.start >= 1000.0 {
-                self.second(now);
-            }
+            last = self.took(t0, last);
         }
         Ok(())
     }

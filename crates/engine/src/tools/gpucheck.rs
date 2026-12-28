@@ -76,7 +76,7 @@ fn check(rep: &mut Report) -> anyhow::Result<i32> {
     let (ra, rb) = (g.rgb(Which::Prev)?, g.rgb(Which::Cur)?);
     g.own(0.5, 0)?;
     let mid = g.rgb(Which::Mid(0))?;
-    let blend: Vec<u8> = ra.iter().zip(&rb).map(|(a, b)| ((*a as u16 + *b as u16 + 1) / 2) as u8).collect();
+    let blend: Vec<u8> = ra.iter().zip(&rb).map(|(a, b)| (*a as u16 + *b as u16).div_ceil(2) as u8).collect();
     let (pr, pbl, prep) = (psnr(&mid, &truth), psnr(&blend, &truth), psnr(&ra, &truth));
     rep.say(format!("a 24 px pan, middle frame against the true one: RIFE {pr:.1} dB, plain blend {pbl:.1} dB, repeated frame {prep:.1} dB"));
     rep.test(mid.chunks_exact(4).any(|p| p[..3] != [0; 3]), "the in-between frame is not black");

@@ -55,7 +55,7 @@ pub fn run(dir: &Path, name: &str, steady: bool) -> anyhow::Result<i32> {
     fg.run(0.5)?;
     warp(&mut fg)?;
     let mid = r.lock().read_rgb(Which::Mid(0))?;
-    let blend: Vec<u8> = ra.iter().zip(&rb).map(|(a, b)| ((*a as u16 + *b as u16 + 1) / 2) as u8).collect();
+    let blend: Vec<u8> = ra.iter().zip(&rb).map(|(a, b)| (*a as u16 + *b as u16).div_ceil(2) as u8).collect();
     std::fs::write(dir.join(format!("{name}_mid.rgba")), &mid)?;
 
     // timing: the live path per in-between frame. frame in = new_frame + is_cut (what the live path does before the model),

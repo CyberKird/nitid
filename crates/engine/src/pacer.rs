@@ -71,16 +71,11 @@ fn timer_sleep(ms: f64) -> bool {
 }
 
 pub fn wait_until(ms: f64) {
-    wait_until_spin(ms, SPIN_MS);
-}
-
-/// spin_ms: how long before the target the sleep ends and the spin starts
-pub fn wait_until_spin(ms: f64, spin_ms: f64) {
     let left = ms - now();
     if left <= 0.0 {
         return;
     }
-    if left > spin_ms && !timer_sleep(left - spin_ms) {
+    if left > SPIN_MS && !timer_sleep(left - SPIN_MS) {
         while ms - now() > 1.5 {
             crate::util::sleep_ms(1); // old Windows: coarse sleep, then spin
         }

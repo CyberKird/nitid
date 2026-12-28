@@ -256,6 +256,11 @@ impl Shared {
         });
     }
 
+    /// --enginetest: (status, stats) as they would be drawn
+    pub fn texts(&self) -> (String, String) {
+        (lock(&self.status).text.clone(), lock(&self.stats).clone())
+    }
+
     fn close_done(&self) {
         *lock(&self.closed.0) = true;
         self.closed.1.notify_all();
@@ -368,10 +373,10 @@ struct Window {
     matched: RefCell<Option<(i32, String)>>,
 }
 
-/// The window thread
-pub fn run(sh: Arc<Shared>, first_run: bool) {
+/// The window thread. clip: --enginetest, frames from a file instead of a card, and the window is never shown.
+pub fn run(sh: Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) {
     dpi_aware();
-    if let Err(e) = open(&sh, first_run) {
+    if let Err(e) = open(&sh, first_run, clip) {
         let text = wide(&format!("Nitid could not start: {e:#}\n\nUpdate the graphics driver and try again."));
         unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Nitid"), MB_OK | MB_ICONERROR) };
         sh.running.store(false, Release);
@@ -414,7 +419,7 @@ fn create_window(cfg: &Settings) -> windows::core::Result<HWND> {
     }
 }
 
-fn open(sh: &Arc<Shared>, first_run: bool) -> anyhow::Result<()> {
+fn open(sh: &Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) -> anyhow::Result<()> {
     let cfg = sh.settings();
     let hwnd = create_window(&cfg)?;
     let (w, h) = client_size(hwnd);
@@ -444,6 +449,16 @@ fn open(sh: &Arc<Shared>, first_run: bool) -> anyhow::Result<()> {
     win.push_picture(&cfg);
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, win as *const Window as isize) };
     sh.hwnd.store(hwnd.0 as isize, Release);
+    let (s, idle) = (sh.clone(), r.clone());
+    std::thread::Builder::new().name("idle presenter".into()).spawn(move || idle_presenter(&s, &idle))?;
+    let (s, capture) = (sh.clone(), std::thread::Builder::new().name("capture".into()));
+    if let Some(clip) = clip {
+        win.capture.set(Some(capture.spawn(move || capture::run_clip(s, r, clip))?));
+        win.update_hud();
+        win.drain();
+        return Ok(());
+    }
+    win.capture.set(Some(capture.spawn(move || capture::run(s, r))?));
     win.restart_audio(&cfg);
 
     let s = sh.clone();
@@ -462,10 +477,6 @@ fn open(sh: &Arc<Shared>, first_run: bool) -> anyhow::Result<()> {
         audio::read_names();
         s.send(Event::DevicesChanged);
     })?;
-    let (s, idle) = (sh.clone(), r.clone());
-    std::thread::Builder::new().name("idle presenter".into()).spawn(move || idle_presenter(&s, &idle))?;
-    let s = sh.clone();
-    win.capture.set(Some(std::thread::Builder::new().name("capture".into()).spawn(move || capture::run(s, r))?));
 
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);

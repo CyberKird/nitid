@@ -105,8 +105,8 @@ pub struct FgScheduler<H: FgHost> {
     /// measured live at ~40 presents a second with gaps up to 120 ms on this GPU. (A refresh that already equals the rate,
     /// e.g. 120 Hz set by Match refresh, keeps one refresh per frame.)
     pub lock_min2: bool,
-    /// Vblank align (monitor at a refresh matched to the capture, display_mode): the grid stays on the real frames (1 real
-    /// + 3 made per 33 ms at 120 fps) and the delay is shifted by up to one slot, once per run, so those slots also sit
+    /// Vblank align (monitor at a refresh matched to the capture, display_mode): the grid stays on the real frames (1 real,
+    /// 3 made per 33 ms at 120 fps) and the delay is shifted by up to one slot, once per run, so those slots also sit
     /// just before a refresh. Locked to the refreshes instead, the slots fell between real frames and all 120 frames a
     /// second were made by the model (gen 120 live): soft and odd-looking. The refresh matches the capture clock, so the
     /// phase holds.

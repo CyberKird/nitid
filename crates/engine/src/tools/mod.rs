@@ -6,13 +6,16 @@
 //!   --fidtest chroma|dn|sr ...                picture fidelity (fidtest.rs)
 //!   --fgtest <dir> <name> [nohud]             one in-between frame against the true one, timing (fgtest.rs)
 //!   --fgsched | --fgquality <dir> | --fghalo <dir> | --fgextra <clip.yuv> [dir] | --fgtestmode <dir>   (harness*.rs)
+//!   --enginetest <clip.yuv>                  the whole engine on a hidden window, fed from a file (enginetest.rs)
 //!   --idletest                                the idle presenter's repaint on a hidden window
 //!   --audiotest <dir>                         the audio delay line with a virtual clock (audiotest.rs)
+//!   --audiooutput                             a second of silence through the audio output (no capture endpoint)
 //!   --latsynth <dir>                          the latency log with a synthetic session (lat_log.rs)
 //!   --overlaytest <out.png> <scale> <center|corner> <text>    the overlay card alone
 //! Output goes to the console; the app itself has none, so redirect it.
 
 mod audiotest;
+mod enginetest;
 mod fgtest;
 mod fidtest;
 mod gpucheck;
@@ -23,7 +26,7 @@ mod scaletest;
 
 use crate::render::{Frame, Renderer};
 use crate::util::{from_wide, sleep_ms, wide};
-use crate::{display_mode, engine, gdi, gpu_info, lat_log};
+use crate::{audio, display_mode, engine, gdi, gpu_info, lat_log};
 use anyhow::Context;
 use std::path::Path;
 use std::sync::Arc;
@@ -60,9 +63,14 @@ pub fn run(args: &[String]) -> Option<i32> {
             let crops = rest.first().copied().unwrap_or("");
             Box::new(move || looktest::run(Path::new(dir), names, crops))
         }
+        ["--enginetest", clip, ..] => Box::new(move || enginetest::run(Path::new(clip))),
         ["--idletest", ..] => Box::new(idle_test),
         ["--displayinfo", ..] => Box::new(display_info),
         ["--audiotest", dir, ..] => Box::new(move || audiotest::run(Path::new(dir))),
+        ["--audiooutput", ..] => Box::new(|| {
+            println!("audiooutput: {}", audio::output_test()?);
+            Ok(0)
+        }),
         ["--latsynth", dir, ..] => Box::new(move || Ok(lat_log::self_test(Path::new(dir)))),
         ["--overlaytest", out, scale, place, text, ..] => Box::new(move || {
             let i = gdi::overlay_card(&text.replace("\\n", "\n"), scale.parse()?, place == "center");

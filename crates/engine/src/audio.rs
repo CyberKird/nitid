@@ -61,6 +61,7 @@ pub fn read_names() {
     let _ = NAMES.set((list(eCapture), list(eRender)));
 }
 
+#[derive(Clone)]
 struct Stream {
     client: IAudioClient,
     event: HANDLE,
@@ -163,17 +164,17 @@ impl AudioBridge {
                 })
             };
             // WASAPI clients may be used from any thread of the multithreaded apartment
-            let (s, job) = (sh.clone(), Sendable((cap.client.clone(), capture_client, cap.event, cap.timeout)));
+            let (s, job) = (sh.clone(), Sendable((cap.clone(), capture_client)));
             let capture = spawn("audio capture", Box::new(move || {
-                let (client, service, event, timeout) = job.into();
-                let _ = capture_loop(&s, &client, &service, event, timeout, format);
-                let _ = client.Stop();
+                let (stream, service) = job.into();
+                let _ = capture_loop(&s, &stream, &service, format);
+                let _ = stream.client.Stop();
             }))?;
-            let (s, job) = (sh.clone(), Sendable((out.client.clone(), render_client, out.event, out.timeout, out.frames)));
+            let (s, job) = (sh.clone(), Sendable((out.clone(), render_client)));
             let output = spawn("audio output", Box::new(move || {
-                let (client, service, event, timeout, frames) = job.into();
-                let _ = output_loop(&s, &client, &service, event, timeout, frames, format);
-                let _ = client.Stop();
+                let (stream, service) = job.into();
+                let _ = output_loop(&s, &stream, &service, format, &mut 0);
+                let _ = stream.client.Stop();
             }))?;
             Ok(Self {
                 sh,
@@ -197,6 +198,36 @@ impl AudioBridge {
         let l = lock(&self.sh.line);
         (l.current_ms(), l.cushion_ms, l.underruns, db)
     }
+}
+
+/// --audiooutput: the output half of the bridge on the default device for a second, with nothing in the delay line, so it
+/// plays silence. No capture endpoint is touched. Returns what it opened and how many times the device asked for sound.
+pub fn output_test() -> anyhow::Result<String> {
+    let dev = unsafe { enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)? };
+    let (out, mix) = unsafe { open(&dev, None, OUTPUT_MS)? };
+    let format = unsafe { read_format(mix) };
+    unsafe { CoTaskMemFree(Some(mix.cast())) };
+    let format = format?;
+    let sh = Shared {
+        line: Mutex::new(DelayLine::new(format.channels, format.rate)),
+        peak: AtomicF32::zero(),
+        capturing: AtomicBool::new(false),
+        playing: AtomicBool::new(true),
+    };
+    let service: IAudioRenderClient = unsafe { out.client.GetService()? };
+    let mut played = 0;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            sleep_ms(1000);
+            sh.playing.store(false, Ordering::Release);
+        });
+        unsafe { output_loop(&sh, &out, &service, format, &mut played) }
+    })?;
+    unsafe { out.client.Stop()? };
+    Ok(format!(
+        "{}: {} channels, {} Hz, float {}, buffer {} frames; {played} frames of silence taken in a second",
+        name_of(&dev), format.channels, format.rate, format.float, out.frames
+    ))
 }
 
 impl Drop for AudioBridge {
@@ -223,14 +254,12 @@ impl Drop for AudioBridge {
     }
 }
 
-unsafe fn capture_loop(
-    sh: &Shared, client: &IAudioClient, service: &IAudioCaptureClient, event: HANDLE, timeout: u32, fmt: Format,
-) -> windows::core::Result<()> {
+unsafe fn capture_loop(sh: &Shared, s: &Stream, service: &IAudioCaptureClient, fmt: Format) -> windows::core::Result<()> {
     let mut tmp: Vec<f32> = Vec::new();
     unsafe {
-        client.Start()?;
+        s.client.Start()?;
         while sh.capturing.load(Ordering::Acquire) {
-            WaitForSingleObject(event, timeout);
+            WaitForSingleObject(s.event, s.timeout);
             if !sh.capturing.load(Ordering::Acquire) {
                 break;
             }
@@ -258,9 +287,8 @@ unsafe fn capture_loop(
     Ok(())
 }
 
-unsafe fn output_loop(
-    sh: &Shared, client: &IAudioClient, service: &IAudioRenderClient, event: HANDLE, timeout: u32, size: u32, fmt: Format,
-) -> windows::core::Result<()> {
+/// played: frames given to the device
+unsafe fn output_loop(sh: &Shared, s: &Stream, service: &IAudioRenderClient, fmt: Format, played: &mut u64) -> windows::core::Result<()> {
     let mut tmp: Vec<f32> = Vec::new();
     let mut fill = |frames: u32| unsafe {
         let out = service.GetBuffer(frames)?;
@@ -273,17 +301,18 @@ unsafe fn output_loop(
                 out.cast::<i16>().add(i).write_unaligned((v * 32768.0).clamp(-32768.0, 32767.0) as i16);
             }
         }
+        *played += frames as u64;
         service.ReleaseBuffer(frames, 0)
     };
     unsafe {
-        fill(size)?;
-        client.Start()?;
+        fill(s.frames)?;
+        s.client.Start()?;
         while sh.playing.load(Ordering::Acquire) {
-            WaitForSingleObject(event, timeout);
+            WaitForSingleObject(s.event, s.timeout);
             if !sh.playing.load(Ordering::Acquire) {
                 break;
             }
-            let free = size - client.GetCurrentPadding()?;
+            let free = s.frames - s.client.GetCurrentPadding()?;
             if free > 10 {
                 fill(free)?;
             }

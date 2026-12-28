@@ -180,7 +180,7 @@ impl Engine {
         let (tx, rx) = unbounded();
         let sh = Arc::new(Shared::new(options.settings, tx));
         let s = sh.clone();
-        std::thread::Builder::new().name("video window".into()).spawn(move || engine::run(s, options.first_run))?;
+        std::thread::Builder::new().name("video window".into()).spawn(move || engine::run(s, options.first_run, None))?;
         Ok((Engine { sh }, rx))
     }
 

@@ -144,7 +144,7 @@ fn psnr_band(x: &[u8], y: &[u8], cx: i32) -> f64 {
     let (mut se, mut n) = (0.0, 0u64);
     for row in 452..868 {
         for col in (cx - 48).max(16)..(cx + 688).min(W - 16) {
-            if col >= cx + 48 && col < cx + 592 && row >= 548 && row < 772 {
+            if (cx + 48..cx + 592).contains(&col) && (548..772).contains(&row) {
                 continue; // inner part of the car: not the edge band
             }
             let i = ((row * W + col) * 4) as usize;
