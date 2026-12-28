@@ -65,14 +65,7 @@ impl Tween {
     pub fn new(ms: f32) -> Self {
         Self { value: 0.0, target: 0.0, ms }
     }
-    pub fn at(v: f32, ms: f32) -> Self {
-        Self { value: v, target: v, ms }
-    }
     pub fn to(&mut self, v: f32) {
-        self.target = v;
-    }
-    pub fn jump(&mut self, v: f32) {
-        self.value = v;
         self.target = v;
     }
     pub fn eased(&self) -> f32 {
