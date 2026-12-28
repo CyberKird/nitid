@@ -107,6 +107,25 @@ struct Shared {
     line: Mutex<DelayLine>,
     peak: AtomicF32,
     capturing: AtomicBool,
+    /// Settings::gain, written by whoever changes the settings and read by the output thread. The card's side never sees it.
+    gain: Arc<AtomicF32>,
+}
+
+/// The volume on its way to the wanted one: a jump would click
+struct Fade(f32);
+impl Fade {
+    const FULL_MS: f32 = 20.0;
+
+    fn apply(&mut self, samples: &mut [f32], fmt: Format, to: f32) {
+        let step = 1000.0 / (Self::FULL_MS * fmt.rate as f32);
+        for frame in samples.chunks_exact_mut(fmt.channels) {
+            if self.0 == 1.0 && to == 1.0 {
+                return; // full volume leaves the samples as they are
+            }
+            self.0 += (to - self.0).clamp(-step, step);
+            frame.iter_mut().for_each(|v| *v *= self.0);
+        }
+    }
 }
 
 /// The output half: a thread that plays the delay line on one device
@@ -228,7 +247,7 @@ impl Drop for Output {
 
 impl AudioBridge {
     /// name = part of the endpoint's friendly name; "" output = Windows default
-    pub fn new(in_name: &str, out_name: &str, video_delay_ms: f64) -> anyhow::Result<Self> {
+    pub fn new(in_name: &str, out_name: &str, video_delay_ms: f64, gain: Arc<AtomicF32>) -> anyhow::Result<Self> {
         find_output(out_name)?; // nothing to play on: leave the card alone
         let (in_dev, in_label) = (endpoints(eCapture)?.into_iter())
             .find(|(_, n)| contains_ci(n, in_name))
@@ -240,7 +259,7 @@ impl AudioBridge {
             let format = format?;
             let mut line = DelayLine::new(format.channels, format.rate);
             line.delay_ms = video_delay_ms.clamp(0.0, 250.0) as f32;
-            let sh = Arc::new(Shared { line: Mutex::new(line), peak: AtomicF32::zero(), capturing: AtomicBool::new(true) });
+            let sh = Arc::new(Shared { line: Mutex::new(line), peak: AtomicF32::zero(), capturing: AtomicBool::new(true), gain });
             let service: IAudioCaptureClient = stream.client.GetService()?;
             let stream = Arc::new(Sendable(stream));
             let (s, job) = (sh.clone(), Sendable((stream.clone(), service)));
@@ -307,6 +326,7 @@ pub fn output_test() -> anyhow::Result<String> {
         line: Mutex::new(DelayLine::new(format.channels, format.rate)),
         peak: AtomicF32::zero(),
         capturing: AtomicBool::new(false),
+        gain: Arc::new(AtomicF32::new(0.5)),
     };
     let playing = AtomicBool::new(true);
     let service: IAudioRenderClient = unsafe { out.client.GetService()? };
@@ -351,7 +371,7 @@ pub fn reopen_test() -> anyhow::Result<String> {
     drop(stream);
     let format = format?;
     let line = Mutex::new(DelayLine::new(format.channels, format.rate));
-    let sh = Arc::new(Shared { line, peak: AtomicF32::zero(), capturing: AtomicBool::new(true) });
+    let sh = Arc::new(Shared { line, peak: AtomicF32::zero(), capturing: AtomicBool::new(true), gain: Arc::new(AtomicF32::new(1.0)) });
     let s = sh.clone();
     let capture = spawn("stand-in for the card", move || {
         while s.capturing.load(Ordering::Acquire) {
@@ -445,10 +465,12 @@ unsafe fn output_loop(
     sh: &Shared, playing: &AtomicBool, s: &Stream, service: &IAudioRenderClient, fmt: Format, played: &mut u64,
 ) -> windows::core::Result<()> {
     let mut tmp: Vec<f32> = Vec::new();
+    let mut fade = Fade(sh.gain.get());
     let mut fill = |frames: u32| unsafe {
         let out = service.GetBuffer(frames)?;
         tmp.resize(frames as usize * fmt.channels, 0.0);
         lock(&sh.line).read(&mut tmp);
+        fade.apply(&mut tmp, fmt, sh.gain.get());
         if fmt.float {
             std::ptr::copy_nonoverlapping(tmp.as_ptr().cast::<u8>(), out, tmp.len() * 4);
         } else {
@@ -474,4 +496,31 @@ unsafe fn output_loop(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_fades_and_full_volume_changes_nothing() {
+        let fmt = Format { channels: 2, rate: 48000, float: true };
+        let sound: Vec<f32> = (0..960 * 2).map(|i| (i as f32 * 0.01).sin() * 0.3).collect();
+        let mut fade = Fade(1.0);
+        let mut s = sound.clone();
+        fade.apply(&mut s, fmt, 1.0);
+        assert_eq!(s, sound);
+
+        let mut s = vec![1.0f32; 1200 * 2];
+        fade.apply(&mut s, fmt, 0.0);
+        let steepest = s.windows(4).map(|w| (w[0] - w[2]).abs()).fold(0.0, f32::max);
+        assert!(steepest < 0.0011 && s[0] == s[1], "no click, both channels alike ({steepest})");
+        assert!(s[2 * 900] > 0.0 && s[2 * 961..].iter().all(|v| *v == 0.0), "silent after 20 ms");
+
+        let mut s = sound.clone();
+        fade.apply(&mut s, fmt, 1.0);
+        let mut s = sound.clone();
+        fade.apply(&mut s, fmt, 1.0);
+        assert_eq!(s, sound, "back to exactly the sound of the card");
+    }
 }

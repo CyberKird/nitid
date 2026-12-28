@@ -68,6 +68,9 @@ pub enum Action {
     Stats,
     TopMost,
     LowLag,
+    Mute,
+    VolumeUp,
+    VolumeDown,
     Quit,
 }
 

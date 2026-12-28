@@ -2,7 +2,7 @@
 //! mouse, settings pushed to the renderer, the text over the picture, the audio bridge's timing, and the shutdown order.
 
 use crate::audio::{self, AudioBridge};
-use crate::card_audio::CardAudio;
+use crate::card_audio::{CardAudio, Key};
 use crate::fg::live::DUMP;
 use crate::fg::presenter::FgPresenter;
 use crate::mask_editor::{self, MaskEditor};
@@ -36,6 +36,7 @@ const T_CURSOR: usize = 1;
 const T_TIP: usize = 2;
 const T_MONITORS: usize = 3;
 const T_NOTE: usize = 4;
+const VOLUME_STEP: i32 = 5;
 /// Held: the picture as it comes from the card
 const ORIGINAL: VIRTUAL_KEY = VK_B;
 /// The scalers in the order S goes through them: FSR 1 -> AI 2x -> bicubic -> pixel-exact -> bilinear
@@ -86,6 +87,8 @@ pub struct Shared {
     /// yet. The audio bridge follows it so the sound waits for the picture. Written by the capture thread only.
     video_delay: AtomicF32,
     pub audio: CardAudio<AudioBridge>,
+    /// how loud the output plays it (Settings::gain); the card's stream has no part in that
+    gain: Arc<AtomicF32>,
     /// the frame generation present thread, once it exists
     pub presenter: Mutex<Option<Arc<FgPresenter>>>,
     closed: (Mutex<bool>, Condvar),
@@ -96,7 +99,9 @@ pub struct Shared {
 impl Shared {
     pub fn new(settings: Settings, tx: UnboundedSender<Event>) -> Shared {
         let status = Status { text: "Starting Nitid\nOpening the capture card.".into(), ..Default::default() };
+        let gain = Arc::new(AtomicF32::new(settings.gain()));
         Shared {
+            gain,
             cfg: Mutex::new(Arc::new(settings)),
             tx,
             commands: Mutex::default(),
@@ -124,6 +129,7 @@ impl Shared {
     }
 
     pub fn set_settings(&self, s: Settings) {
+        self.gain.set(s.gain());
         *lock(&self.cfg) = Arc::new(s);
     }
 
@@ -132,6 +138,7 @@ impl Shared {
         let new = {
             let mut cfg = lock(&self.cfg);
             f(Arc::make_mut(&mut cfg));
+            self.gain.set(cfg.gain());
             cfg.clone()
         };
         self.send(Event::SettingsChanged(Box::new((*new).clone())));
@@ -217,7 +224,12 @@ impl Shared {
                 (_, off) => format!("video {video:.0} ms {off:+} ms"),
             };
             let under = if underruns > 0 { format!("   underruns {underruns}") } else { String::new() };
-            Ok(format!("audio {db:.0} dB   delay {delay:.0} ms ({sync})   buffer {cushion:.0} ms{under}"))
+            let loud = match (cfg.mute, cfg.volume) {
+                (true, _) => "   muted".into(),
+                (_, 100) => String::new(),
+                (_, v) => format!("   volume {v} %"),
+            };
+            Ok(format!("audio {db:.0} dB{loud}   delay {delay:.0} ms ({sync})   buffer {cushion:.0} ms{under}"))
         };
         self.audio.peek(line).map_or("audio: opening or closing".into(), |r| r.unwrap_or_else(|why| why))
     }
@@ -233,8 +245,8 @@ impl Shared {
     fn run_audio(&self) {
         while self.running() {
             let cfg = self.settings();
-            let want = cfg.audio.then(|| (cfg.audio_in.clone(), cfg.audio_out.clone()));
-            self.audio.step(want, tick64(), |(input, output)| AudioBridge::new(input, output, self.audio_target(&cfg).max(0.0)));
+            let open = |(input, output): &Key| AudioBridge::new(input, output, self.audio_target(&cfg).max(0.0), self.gain.clone());
+            self.audio.step(audio_key(&cfg), tick64(), open);
             // listing the devices also touches the capture card's audio endpoint: only once the video is steady
             if audio::names().is_none() && self.audio.while_steady(audio::read_names).is_some() {
                 self.send(Event::DevicesChanged);
@@ -262,6 +274,12 @@ impl Shared {
     pub fn wait_closed(&self) {
         let _ = self.closed.1.wait_timeout_while(lock(&self.closed.0), Duration::from_secs(10), |done| !*done);
     }
+}
+
+/// What the card's audio is opened with. Anything else about the sound must stay out of here: a change of the input closes
+/// and opens the card's stream.
+fn audio_key(cfg: &Settings) -> Option<Key> {
+    cfg.audio.then(|| (cfg.audio_in.clone(), cfg.audio_out.clone()))
 }
 
 /// The key as Windows sends it, with its modifiers, to the shortcut it is
@@ -295,6 +313,9 @@ fn action_for(key: VIRTUAL_KEY, ctrl: bool, shift: bool, alt: bool) -> Option<Ac
         VK_I => Action::Stats,
         VK_T => Action::TopMost,
         VK_X => Action::LowLag,
+        VK_N => Action::Mute,
+        VK_UP => Action::VolumeUp,
+        VK_DOWN => Action::VolumeDown,
         _ => return None,
     })
 }
@@ -332,11 +353,22 @@ fn changed_by(a: Action, s: &Settings) -> Option<(Settings, bool)> {
         Action::Stats => s.stats = !s.stats,
         Action::TopMost => s.top_most = !s.top_most,
         Action::LowLag => s.fg_low_lag = !s.fg_low_lag,
+        Action::Mute => s.mute = !s.mute,
+        // to the next 5, and louder also means audible again
+        Action::VolumeUp => (s.volume, s.mute) = ((s.volume / VOLUME_STEP + 1) * VOLUME_STEP, false),
+        Action::VolumeDown => s.volume = (s.volume - 1).max(0) / VOLUME_STEP * VOLUME_STEP,
         Action::Escape | Action::EditMasks | Action::OpenSettings | Action::SaveClip | Action::DumpFrames | Action::Quit => {
             return None;
         }
     }
+    s.volume = s.volume.clamp(0, 100);
     Some((s, relayout))
+}
+
+/// The sound after a volume key, in a few words for the picture
+fn sound_note(s: &Settings) -> String {
+    let now = if s.mute { "Muted".into() } else { format!("Volume {} %", s.volume) };
+    if s.audio { now } else { now + "\nThe card's sound is off: F2, Play capture audio." }
 }
 
 /// The window thread's own state. Messages re-enter the window procedure (SetWindowPos sends more of them), so every field
@@ -566,6 +598,8 @@ impl Window {
                 let (key, mods) = (VIRTUAL_KEY(wp.0 as u16), (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU)));
                 if key == ORIGINAL && mods == (false, false, false) {
                     self.show_original(true);
+                } else if key == VK_N && lp.0 & 1 << 30 != 0 {
+                    // held down: mute once, not on and off
                 } else {
                     self.run(action_for(key, mods.0, mods.1, mods.2)?);
                 }
@@ -688,8 +722,13 @@ impl Window {
             return;
         }
         if let Some((new, relayout)) = changed_by(a, &self.sh.settings()) {
+            let sound = matches!(a, Action::Mute | Action::VolumeUp | Action::VolumeDown);
+            let note = sound.then(|| sound_note(&new));
             self.sh.change(|s| *s = new);
-            self.apply(false, relayout);
+            match note {
+                Some(text) => self.say(text), // nothing else to push: the output reads the gain by itself
+                None => self.apply(false, relayout),
+            }
             return;
         }
         match a {
@@ -701,6 +740,13 @@ impl Window {
             Action::SaveClip => clip_grab::save(),
             _ => DUMP.store(1, Release), // DumpFrames: real + generated frames (fg/live.rs)
         }
+    }
+
+    /// A few words on the picture for a moment
+    fn say(&self, text: String) {
+        self.note.replace(text);
+        unsafe { SetTimer(Some(self.hwnd), T_NOTE, 1500, None) };
+        self.update_hud();
     }
 
     /// Before / after: the picture without the look, the sharpening and the AI upscale while the key is held. Only the last
@@ -910,5 +956,16 @@ mod tests {
         assert_eq!(after(Action::CyclePace, &Settings { pace_mode: 2, ..s.clone() }).pace_mode, 0);
         assert!(changed_by(Action::LosslessScalingWindow, &s).unwrap().1);
         assert!(changed_by(Action::Quit, &s).is_none());
+        let v = |a, volume, mute| {
+            let s = after(a, &Settings { volume, mute, ..s.clone() });
+            (s.volume, s.mute)
+        };
+        assert_eq!([v(Action::VolumeUp, 100, false), v(Action::VolumeUp, 42, true)], [(100, false), (45, false)]);
+        assert_eq!([v(Action::VolumeDown, 100, false), v(Action::VolumeDown, 42, true)], [(95, false), (40, true)]);
+        assert_eq!([v(Action::VolumeDown, 0, false), v(Action::Mute, 30, false)], [(0, false), (30, true)]);
+        let on = Settings { audio: true, ..s.clone() };
+        for a in [Action::Mute, Action::VolumeUp, Action::VolumeDown] {
+            assert_eq!(audio_key(&on), audio_key(&after(a, &on)), "the volume never opens the card's stream again");
+        }
     }
 }

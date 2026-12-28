@@ -103,6 +103,10 @@ pub fn run(clip: &Path) -> anyhow::Result<i32> {
     t.changes(VK_V, "V turns vsync on", |s| s.vsync);
     t.changes(VK_V, "and off again", |s| !s.vsync);
 
+    t.changes(VK_DOWN, "Down lowers the volume", |s| s.volume == 95 && !s.mute);
+    t.changes(VK_N, "N mutes", |s| s.volume == 95 && s.mute);
+    t.changes(VK_UP, "Up raises the volume and unmutes", |s| s.volume == 100 && !s.mute);
+
     // held, B shows the original; let go, or with the focus elsewhere, the picture is back; no setting changes
     let before = t.sh.settings();
     for (msg, wp) in [(WM_KEYUP, VK_B.0 as usize), (WM_KILLFOCUS, 0)] {

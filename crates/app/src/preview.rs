@@ -111,8 +111,9 @@ async fn shoot(ctl: &WeakEntity<Ctl>, cx: &mut AsyncApp, args: &[String]) -> any
 /// Pictures in columns on a plain background, as over a game picture
 fn sheet(parts: Vec<Shot>, scale: f32, back: u32) -> Shot {
     let gap = (28.0 * scale) as u32;
-    // the menu, its submenus below each other, then the lists
-    let columns = [&parts[..1], &parts[1..4], &parts[4..]];
+    // the menu, its submenus below each other, then the two lists
+    let lists = parts.len() - 2;
+    let columns = [&parts[..1], &parts[1..lists], &parts[lists..]];
     let w = columns.iter().map(|c| c.iter().map(|p| p.0).max().unwrap_or(0) + gap).sum::<u32>() + gap;
     let h = columns.iter().map(|c| c.iter().map(|p| p.1 + gap).sum::<u32>()).max().unwrap_or(0) + gap;
     let mut out = vec![255u8; (w * h * 4) as usize];

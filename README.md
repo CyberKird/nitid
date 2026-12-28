@@ -41,6 +41,8 @@ Tested with the HD60 S. Cards that appear as a normal Windows camera, like the 4
 | `O` | Output rate 60 / 90 / 120 |
 | `H` | Steady HUD (frame generation) |
 | `V` | Vsync |
+| `Up` / `Down` | Volume of the card's sound |
+| `N` | Mute |
 | `E` | Exclusive fullscreen |
 | `I` | Stats |
 | `T` | Always on top |

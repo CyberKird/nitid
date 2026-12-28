@@ -64,6 +64,9 @@ pub struct Settings {
     pub audio_offset_ms: i32,
     pub audio_in: String,
     pub audio_out: String,
+    /// 0..100, of the card's sound as Nitid plays it
+    pub volume: i32,
+    pub mute: bool,
     pub skip_dupes: bool,
     pub frame_gen: bool,
     pub auto: bool,
@@ -111,6 +114,8 @@ impl Default for Settings {
             audio_offset_ms: 0,
             audio_in: "HD60 S Audio".into(),
             audio_out: String::new(),
+            volume: 100,
+            mute: false,
             skip_dupes: true,
             frame_gen: false,
             auto: true,
@@ -179,6 +184,7 @@ impl Settings {
         }
         s.output_rate = valid_rate(s.output_rate);
         if !(0..=4).contains(&s.scaler) { s.scaler = 3; }
+        s.volume = s.volume.clamp(0, 100);
         if !(0..=2).contains(&s.cap_processing) { s.cap_processing = 0; }
         if !(0..LOOK_NAMES.len() as i32).contains(&s.look) { s.look = LOOK_OFF; }
         s.look_amount = if s.look_amount.is_finite() { s.look_amount.clamp(0.0, 1.0) } else { DEFAULT_LOOK_AMOUNT };
@@ -190,6 +196,11 @@ impl Settings {
         if let Ok(json) = serde_json::to_string(self) {
             let _ = std::fs::write(Self::file(), json);
         }
+    }
+
+    /// What the samples are multiplied with. Squared: the ear hears loudness in ratios, so half way is -12 dB.
+    pub fn gain(&self) -> f32 {
+        if self.mute { 0.0 } else { (self.volume.clamp(0, 100) as f32 / 100.0).powi(2) }
     }
 
     /// Turning Auto on also sets the picture options it relies on.
@@ -217,5 +228,9 @@ mod tests {
         assert!(!s.auto && s.stats_log);
         assert!(!Settings::parse(&serde_json::to_string(&Settings::default()).unwrap()).unwrap().stats_log);
         assert!(serde_json::to_string(&s).unwrap().contains("\"CnnSharpen\":false"));
+        assert!((s.volume, s.mute) == (100, false) && s.gain() == 1.0, "an older file plays as loud as before");
+        let s = Settings::parse(r#"{"Volume":250,"Mute":true}"#).unwrap();
+        assert!(s.volume == 100 && s.gain() == 0.0);
+        assert_eq!(Settings { volume: 50, ..Default::default() }.gain(), 0.25);
     }
 }

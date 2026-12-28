@@ -412,6 +412,10 @@ impl Ctl {
                 let e = sw.set(&mut self.cfg, on);
                 self.apply(e, cx);
             }
+            Act::Volume(v) => {
+                (self.cfg.volume, self.cfg.mute) = (v, false);
+                self.apply(Effect::default(), cx);
+            }
             Act::Sub(_) => {}
         }
     }

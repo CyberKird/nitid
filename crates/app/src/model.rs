@@ -23,6 +23,7 @@ pub enum Switch {
     LatencyMarker,
     Audio,
     AudioSync,
+    Mute,
     Vsync,
     Exclusive,
     SkipDupes,
@@ -57,6 +58,7 @@ impl Switch {
             Switch::LatencyMarker => &mut s.latency_marker,
             Switch::Audio => &mut s.audio,
             Switch::AudioSync => &mut s.audio_sync,
+            Switch::Mute => &mut s.mute,
             Switch::Vsync => &mut s.vsync,
             Switch::Exclusive => &mut s.exclusive,
             Switch::SkipDupes => &mut s.skip_dupes,
@@ -104,13 +106,14 @@ pub enum Pick {
 pub enum Dial {
     LookAmount,
     AudioOffset,
+    Volume,
 }
 
 impl Dial {
     pub const STEP: i32 = 5;
     pub fn range(self) -> (i32, i32) {
         match self {
-            Dial::LookAmount => (0, 100),
+            Dial::LookAmount | Dial::Volume => (0, 100),
             Dial::AudioOffset => (-100, 100),
         }
     }
@@ -118,12 +121,14 @@ impl Dial {
         match self {
             Dial::LookAmount => (s.look_amount.clamp(0.0, 1.0) * 100.0).round() as i32,
             Dial::AudioOffset => s.audio_offset_ms.clamp(-100, 100),
+            Dial::Volume => s.volume.clamp(0, 100),
         }
     }
     pub fn set(self, s: &mut Settings, v: i32) {
         match self {
             Dial::LookAmount => s.look_amount = v as f32 / 100.0,
             Dial::AudioOffset => s.audio_offset_ms = v,
+            Dial::Volume => s.volume = v,
         }
     }
     pub fn snap(self, v: f32) -> i32 {
@@ -132,7 +137,7 @@ impl Dial {
     }
     pub fn text(self, v: i32) -> String {
         match self {
-            Dial::LookAmount => format!("{v} %"),
+            Dial::LookAmount | Dial::Volume => format!("{v} %"),
             Dial::AudioOffset => format!("{}{v} ms", if v > 0 { "+" } else { "" }),
         }
     }
@@ -392,6 +397,8 @@ pub fn sections(gpu: Option<&Gpu>) -> Vec<Section> {
             title: "Audio",
             rows: vec![
                 row("Play capture audio", S(Switch::Audio), "Plays the card's sound through Nitid. Off by default: turn it on if you hear nothing.", ""),
+                row("Mute", S(Switch::Mute), "Silence without stopping the sound.", "N"),
+                row("Volume", D(Dial::Volume), "Nitid's own volume. Up and Down on the preview change it too.", ""),
                 row("Keep in sync", S(Switch::AudioSync), "Delays the sound by the measured video delay so it matches the picture.", ""),
                 row("Sync offset", D(Dial::AudioOffset), "Fine tuning on top of the measured delay. A positive value plays the sound later.", ""),
                 row("Input", P(Pick::AudioIn), "The capture card's audio device.", ""),
@@ -433,6 +440,7 @@ pub fn advanced_in_use(s: &Settings) -> bool {
 pub enum Act {
     Key(Action),
     Flip(Switch),
+    Volume(i32),
     Sub(Vec<Item>),
 }
 
@@ -487,6 +495,12 @@ pub fn menu(s: &Settings, gpu: Option<&Gpu>) -> Vec<Item> {
         key(&format!("Output rate: {} fps", valid_rate(s.output_rate)), Action::CycleRate, "O"),
         Item::Sep,
         flip("Play capture audio", Switch::Audio),
+        tog("Mute", Action::Mute, "N", s.mute),
+        sub(&format!("Volume: {} %", s.volume), {
+            let mut l = vec![key("Louder", Action::VolumeUp, "Up"), key("Quieter", Action::VolumeDown, "Down"), Item::Sep];
+            l.extend([100, 75, 50, 25].map(|v| entry(format!("{v} %"), "", Some(s.volume == v), Act::Volume(v))));
+            l
+        }),
         flip("Keep audio in sync", Switch::AudioSync),
         tog("Show stats", Action::Stats, "I", s.stats),
         Item::Sep,
