@@ -23,9 +23,9 @@ fn copy(from: &Path, to: &Path) {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    // OUT_DIR = <target>/<profile>/build/<package>/out
+    // OUT_DIR = <target>/<profile>/build/.../out
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let Some(profile) = out.ancestors().nth(3) else { return };
+    let Some(profile) = out.ancestors().find(|p| p.ends_with("build")).and_then(Path::parent) else { return };
     let packages = std::env::var_os("NUGET_PACKAGES")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".nuget/packages"));

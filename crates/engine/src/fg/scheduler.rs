@@ -291,6 +291,10 @@ impl<H: FgHost> FgScheduler<H> {
         &self.pres
     }
 
+    pub fn presenter_arc(&self) -> Arc<FgPresenter> {
+        self.pres.clone()
+    }
+
     pub fn active_rate(&self) -> i32 {
         if self.active == 0 { self.rate } else { self.active }
     }

@@ -486,7 +486,7 @@ impl Capture {
             let s = sch.take_stats();
             let ps = sch.presenter().take_stats();
             self.sec.made = ps.presented;
-            let pace = self.pace.note(cfg.pace_mode);
+            let (pace, holds) = (self.pace.note(cfg.pace_mode), sch.take_hold_note());
             if sch.auto {
                 let _ = write!(fg, "\nAuto: {}", sch.auto_note);
             }
@@ -509,7 +509,7 @@ impl Capture {
             stats_log::write(&format!(
                 "out {}/s at {:.0}  gen {}  held {}  late {}  skipped {}  cuts {}  real gaps 17:{} 33:{} 50:{} 67+:{}  delay {:.1} (lag {:.1} shift {:.1} realign {})  {pace}{}{}",
                 ps.presented, sch.out_fps(), s.generated, s.holds, s.late, s.skipped, s.cuts, s.gaps[0], s.gaps[1], s.gaps[2], s.gaps[3],
-                sch.delay(), sch.lag(), sch.align_shift(), sch.realigns, sch.take_hold_note(),
+                sch.delay(), sch.lag(), sch.align_shift(), sch.realigns, holds,
                 if lat_log::on() { format!("  {}", lat_log::issue_note()) } else { String::new() }
             ));
         } else if cfg.auto && !full {
@@ -531,10 +531,6 @@ impl Capture {
         }
         let audio = sh.audio_line(&cfg);
         let s = std::mem::replace(&mut self.sec, Second { start: now, ..Default::default() });
-        if !cfg.stats {
-            sh.set_stats(String::new()); // the title and the text only need it while it is shown
-            return;
-        }
         let secs = (now - s.start) / 1000.0;
         let n = s.frames.max(1) as f64;
         let age = if s.ages > 0 { format!("{:.1} ms", s.age_sum / s.ages as f64) } else { "n/a".into() };

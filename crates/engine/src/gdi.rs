@@ -1,6 +1,6 @@
 //! GDI+ (the same text and PNG code the C# app used through System.Drawing): the overlay card and the self-tests' PNGs.
 
-use crate::util::{from_wide, wide};
+use crate::util::wide;
 use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::{Once, OnceLock};
@@ -9,7 +9,11 @@ use windows::core::{GUID, PCWSTR};
 
 const PARGB32: i32 = 0xE200B;
 const ARGB32: i32 = 0x26200A;
-const BMP_RGB: [u32; 3] = [22, 62, 236]; // the greys of Theme.Bg, Theme.Edge, Theme.Text without their blue
+// Theme.Bg, Theme.Edge and Theme.Text with the card's alpha, then the dimmer body text
+const CARD: u32 = argb(226, 22, 22, 24);
+const BORDER: u32 = argb(200, 62, 62, 68);
+const HEAD: u32 = argb(255, 236, 236, 238);
+const BODY: u32 = argb(255, 188, 188, 194);
 const PNG: GUID = GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
 
 fn startup() {
@@ -96,7 +100,7 @@ impl Drop for Canvas {
     }
 }
 
-fn argb(a: u32, r: u32, g: u32, b: u32) -> u32 {
+const fn argb(a: u32, r: u32, g: u32, b: u32) -> u32 {
     a << 24 | r << 16 | g << 8 | b
 }
 
@@ -134,14 +138,13 @@ pub fn overlay_card(text: &str, s: f32, center: bool) -> Image {
         let c = Canvas::new(w, h, PARGB32);
         GdipGraphicsClear(c.g, 0x00FF_FFFF);
         GdipSetSmoothingMode(c.g, SmoothingModeAntiAlias);
-        let [bg, edge, white] = BMP_RGB;
         let path = round_rect(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, pick(14.0, 10.0) * s);
         let mut brush = null_mut();
-        GdipCreateSolidFill(argb(226, bg, bg, bg + 2), &mut brush);
+        GdipCreateSolidFill(CARD, &mut brush);
         GdipFillPath(c.g, brush.cast(), path);
         GdipDeleteBrush(brush.cast());
         let mut pen = null_mut();
-        GdipCreatePen1(argb(200, edge, edge, edge + 6), 1.0, UnitWorld, &mut pen);
+        GdipCreatePen1(BORDER, 1.0, UnitWorld, &mut pen);
         GdipDrawPath(c.g, pen, path);
         GdipDeletePen(pen);
         GdipDeletePath(path);
@@ -153,9 +156,9 @@ pub fn overlay_card(text: &str, s: f32, center: bool) -> Image {
             GdipDrawString(c.g, PCWSTR(t.as_ptr()), t.len() as i32 - 1, font.0, &area, fmt, brush.cast());
             GdipDeleteBrush(brush.cast());
         };
-        draw(&head, &f_head, argb(255, white, white, white + 2), pad_y as f32, hs.1);
+        draw(&head, &f_head, HEAD, pad_y as f32, hs.1);
         if has_body {
-            draw(&body, &f_body, argb(255, 188, 188, 194), pad_y as f32 + hs.1 + gap as f32, bs.1);
+            draw(&body, &f_body, BODY, pad_y as f32 + hs.1 + gap as f32, bs.1);
         }
         GdipDeleteStringFormat(fmt);
 
@@ -200,11 +203,4 @@ pub fn save_png(w: i32, h: i32, bgra: &[u8], path: &Path) -> bool {
         GdipDisposeImage(bmp.cast());
         r == Ok
     }
-}
-
-/// The family names in use, for --settingspreview style checks
-pub fn font_names() -> (String, String) {
-    startup();
-    let n = |v: &str| from_wide(&wide(v));
-    (n(&families().0), n(&families().1))
 }

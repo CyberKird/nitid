@@ -28,7 +28,8 @@ const OUTPUT_MS: i64 = 30;
 fn name_of(d: &IMMDevice) -> String {
     unsafe {
         let Ok(store) = d.OpenPropertyStore(STGM_READ) else { return "Unknown".into() };
-        let Ok(mut v) = store.GetValue((&raw const PKEY_Device_FriendlyName).cast()) else { return "Unknown".into() };
+        let key = PKEY_Device_FriendlyName;
+        let Ok(mut v) = store.GetValue((&raw const key).cast()) else { return "Unknown".into() };
         let s = v.to_string();
         let _ = PropVariantClear(&mut v);
         s

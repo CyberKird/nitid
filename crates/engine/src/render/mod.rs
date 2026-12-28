@@ -29,7 +29,6 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::{Interface, PCSTR, Result};
 
-pub use score::Mark;
 pub use tests_gpu::{Time, Which};
 
 /// Full-size RGB frames, in-between frames, the FSR intermediate and the swap chain: 10 bits per channel, so the YUV to RGB

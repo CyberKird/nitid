@@ -202,7 +202,12 @@ fn display_info() -> anyhow::Result<i32> {
             for o in (0..).map_while(|i| ad.EnumOutputs(i).ok()) {
                 let d = o.cast::<IDXGIOutput6>().and_then(|o| o.GetDesc1()).unwrap_or_default();
                 let device = from_wide(&o.GetDesc()?.DeviceName);
-                println!("{name} | {device} | colour space {} | bits {} | max nits {}", d.ColorSpace.0, d.BitsPerColor, d.MaxLuminance);
+                let space = match d.ColorSpace.0 {
+                    0 => "RgbFullG22NoneP709".into(),
+                    12 => "RgbFullG2084NoneP2020".into(), // HDR on
+                    n => n.to_string(),
+                };
+                println!("{name} | {device} | colour space {space} | bits {} | max nits {}", d.BitsPerColor, d.MaxLuminance);
             }
         }
     }

@@ -30,8 +30,9 @@ pub fn run(dir: &Path, names: &str) -> anyhow::Result<i32> {
             for direct in [true, false] {
                 let (p50, p90) = gpu_times(|| c.test_scale(mode as i32, direct, OW, OH))?;
                 say(format!("{name} {scaler:<8} {}  GPU ms p50 {p50:.3}  p90 {p90:.3}", if direct { "direct YUY2" } else { "from RGB  " }));
-                if !direct {
-                    png(&c.test_read(false)?, &dir.join(format!("{name}_{scaler}.png")));
+                if !direct || mode >= 3 {
+                    let tail = if direct { "_direct" } else { "" };
+                    png(&c.test_read(false)?, &dir.join(format!("{name}_{scaler}{tail}.png")));
                 }
             }
         }
