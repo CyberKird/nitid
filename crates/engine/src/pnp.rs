@@ -239,7 +239,21 @@ mod tests {
         let all = candidates();
         assert!(all.iter().all(|d| !d.id.is_empty()));
         for d in all.iter().filter(|d| d.is_elgato()) {
-            println!("{} {:?} {} {:?}", d.name, d.state, d.driver, locate(&d.id).and_then(container));
+            let own = locate(&d.id).and_then(container);
+            println!("{} {:?} {}", d.name, d.state, d.driver);
+            // the same card by way of its video interface and of its audio endpoint
+            for link in links(&d.id) {
+                assert_eq!(container_of_link(&link), own);
+            }
+            let sound = ids("SWD", CM_GETIDLIST_FILTER_ENUMERATOR).into_iter().filter_map(|id| Some(id.strip_prefix("SWD\\MMDEVAPI\\")?.to_string()));
+            println!("  {} video interfaces, {} audio endpoints", links(&d.id).len(), sound.filter(|e| own.is_some() && container_of_endpoint(e) == own).count());
         }
+    }
+
+    fn links(id: &str) -> Vec<String> {
+        let (capture, id, mut b) = (GUID::from_u128(0x65e8773d_8f56_11d0_a3b9_00a0c9223196), wide(id), vec![0u16; 4096]);
+        let r = unsafe { CM_Get_Device_Interface_ListW(&capture, PCWSTR(id.as_ptr()), &mut b, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) };
+        assert!(r == CR_SUCCESS);
+        b.split(|c| *c == 0).take_while(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
     }
 }

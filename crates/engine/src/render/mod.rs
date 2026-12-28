@@ -18,6 +18,7 @@ mod share;
 mod tests_gpu;
 
 use crate::fg::link::FgLink;
+use crate::gdi::{Button, overlay_card};
 use crate::util::{AtomicF32, lock};
 use crate::{gpu_info, lat_log, looks, pacer};
 use anyhow::{Context as _, anyhow};
@@ -329,9 +330,19 @@ impl Controls {
     /// text "" hides it. dpi_scale: the window's scale (1.5 at 150%) so the text keeps its size. center: a status message
     /// in the middle of the picture, else the top-left corner.
     pub fn set_overlay(&self, text: &str, dpi_scale: f32, center: bool) {
-        let image = (!text.is_empty()).then(|| crate::gdi::overlay_card(text, dpi_scale, center));
+        self.set_card(text, dpi_scale, center, &[]);
+    }
+
+    /// The same with buttons below the text. Returns where they are in the window (x, y, w, h).
+    pub fn set_card(&self, text: &str, dpi_scale: f32, center: bool, buttons: &[Button]) -> Vec<[i32; 4]> {
+        let image = (!text.is_empty()).then(|| overlay_card(text, dpi_scale, center, buttons));
+        let places = image.as_ref().map_or(Vec::new(), |i| {
+            let a = overlay::place(center, i.w, i.h, self.target.0.load(Acquire), self.target.1.load(Acquire));
+            i.buttons.iter().map(|b| [b[0] + a.x, b[1] + a.y, b[2], b[3]]).collect()
+        });
         *lock(&self.overlay) = overlay::Overlay { image, center, dirty: true };
         self.redraw.store(true, Release);
+        places
     }
 }
 

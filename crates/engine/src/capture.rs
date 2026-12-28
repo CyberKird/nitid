@@ -4,6 +4,7 @@
 
 use crate::Fmt;
 use crate::audio::Card;
+use crate::diagnose::{self, Black, CaptureProblem, problem};
 use crate::engine::Shared;
 use crate::fg::framegen::FrameGen;
 use crate::fg::live::{self, FgLive};
@@ -15,53 +16,11 @@ use crate::settings::{PACE_AUTO, SCALER_NAMES, SHARPNESS_NAMES, Settings, data_d
 use crate::util::{boost_thread, contains_ci, lock, mta, sleep_ms, tick64};
 use crate::{clip_grab, display_clock, display_mode, gpu_info, lat_log, looks, pnp, stats_log, watchdog};
 use std::fmt::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicI32, Ordering::*};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{GUID, Interface, PWSTR};
-
-/// A capture problem the user can act on: message = "Short title\nThe one next step", detail = the technical part (shown
-/// with the stats, I)
-#[derive(Debug)]
-pub struct CaptureProblem {
-    pub message: String,
-    pub detail: String,
-}
-
-impl std::fmt::Display for CaptureProblem {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-impl std::error::Error for CaptureProblem {}
-
-fn problem(message: &str, detail: impl Into<String>) -> CaptureProblem {
-    CaptureProblem { message: message.into(), detail: detail.into() }
-}
-
-impl CaptureProblem {
-    /// Turns any other error into the same shape, so raw error text is never the only thing on screen
-    pub fn from(e: anyhow::Error) -> CaptureProblem {
-        let e = match e.downcast::<CaptureProblem>() {
-            Ok(p) => return p,
-            Err(e) => e,
-        };
-        let code = e.downcast_ref::<windows::core::Error>().map_or(0, |e| e.code().0 as u32);
-        let message = match code {
-            0x80070005 => "Windows is blocking the capture card\nTurn on Settings > Privacy & security > Camera > Let desktop apps access your camera.",
-            0xC00D3704 | 0xC00D3EA3 | 0x800700AA | 0x80070020 => "The capture card is busy\nClose the other app using it (OBS, Camera, Discord). Nitid keeps trying.",
-            0xC00D3EA2 | 0x8007048F => "Capture card disconnected\nReconnecting. If this stays, check the USB cable.",
-            _ => "The capture stopped\nNitid keeps trying. If this stays, unplug the card and plug it back in.",
-        };
-        problem(message, if code == 0 { format!("{e:#}") } else { format!("0x{code:08X}: {e:#}") })
-    }
-}
-
-/// What the watchdog's stop means: the card is there and open, but sends nothing
-fn no_signal(p: CaptureProblem) -> CaptureProblem {
-    problem("No signal from the capture card\nTurn on the console and check that its HDMI cable goes into the card's HDMI IN. Nitid keeps trying.", format!("No sample for 3 s. {}", p.detail))
-}
 
 /// How long to wait before the next try after so many in a row that opened the card without getting 6 s of steady video.
 /// Each one is a transition of the driver, so a console that stays off must not cause one every few seconds.
@@ -197,6 +156,9 @@ pub struct Capture {
     /// openings of the card in a row that did not become steady video
     tries: u32,
     mend: Mend,
+    black: Black,
+    /// Windows has the card, but not as a video device
+    no_video_since: Option<i64>,
 }
 
 /// Mends the picture after a graphics driver reset or another failure of the GPU, without touching the card
@@ -220,6 +182,8 @@ impl Mend {
 
 /// --enginetest, for run_clip: 1 = the renderer's device counts as lost, 2 = the model's device is really removed
 pub static LOSE: AtomicI32 = AtomicI32::new(0);
+/// --enginetest, for run_clip: no frames, because this is how the card is
+pub static NO_CARD: Mutex<Option<pnp::Device>> = Mutex::new(None);
 
 /// The capture thread
 pub fn run(sh: Arc<Shared>, r: Arc<Renderer>) {
@@ -233,10 +197,10 @@ pub fn run(sh: Arc<Shared>, r: Arc<Renderer>) {
         }
         if let Err(e) = c.device() {
             let p = CaptureProblem::from(e);
-            let p = if watchdog::fired() { no_signal(p) } else { p };
+            let p = if watchdog::fired() { diagnose::no_signal(&p.detail) } else { p };
             let formats: Vec<String> = lock(&sh.formats).iter().map(|f| f.label.clone()).collect();
             let all = if formats.is_empty() { String::new() } else { format!("\nDevice formats: {}", formats.join(" | ")) };
-            sh.set_status(&p.message, &format!("{}{all}", p.detail), true);
+            sh.set_problem(CaptureProblem { detail: format!("{}{all}", p.detail), ..p });
         }
         let until = tick64() + pause_after(c.tries) as i64;
         while sh.running() && !sh.restart.load(Acquire) && tick64() < until {
@@ -258,6 +222,10 @@ pub fn run_clip(sh: Arc<Shared>, r: Arc<Renderer>, clip: Vec<Vec<u8>>) {
         pacer::wait_until(cap + 1.5);
         if !sh.running() {
             break;
+        }
+        if let Some(card) = &*lock(&NO_CARD) {
+            sh.set_problem(diagnose::explain(Some(card), &[], "HD60"));
+            continue;
         }
         let t0 = pacer::now();
         let arrival = c.arrived(t0, t0 - cap);
@@ -299,6 +267,8 @@ impl Capture {
             note: String::new(),
             tries: 0,
             mend: Mend { last: i64::MIN / 2, count: 0, next: 0, model_at: 0 },
+            black: Black::default(),
+            no_video_since: None,
         }
     }
 
@@ -315,6 +285,7 @@ impl Capture {
     fn begin(&mut self, w: i32, h: i32) {
         self.size = (w, h);
         self.repeat = RepeatCheck::default();
+        self.black = Black::default();
         self.clock = ArrivalClock::new();
         self.sec = Second { start: pacer::now(), ..Default::default() };
         self.fg_on = false; // the first sample resets the scheduler
@@ -331,7 +302,6 @@ impl Capture {
             self.sec.age_sum += age;
             self.sec.ages += 1;
         }
-        self.sh.set_status("", "", false);
         self.clock.arrival(t0, age)
     }
 
@@ -372,13 +342,9 @@ impl Capture {
             }
         }
         let Some(idx) = idx else {
-            return Err(if names.is_empty() {
-                problem("No capture card found\nPlug it into a USB 3 port. If it is plugged in, install the Elgato driver (Device Manager shows it under Cameras or Sound, video and game controllers). Nitid keeps looking.", "No video capture devices.")
-            } else {
-                problem("Choose your capture card\nPress F2 and pick it under Capture device.", format!("Saved device: '{}'. Available: {}", cfg.device, names.join(", ")))
-            }
-            .into());
+            return Err(diagnose::no_card(&names, &cfg.device, &mut self.no_video_since, tick64()).into());
         };
+        self.no_video_since = None;
         self.tries += 1;
         sh.set_card(Card { name: names[idx].clone(), container: pnp::container_of_link(&found[idx].2) });
         let source: IMFMediaSource = unsafe { found[idx].0.ActivateObject()? };
@@ -480,6 +446,9 @@ impl Capture {
         );
         unsafe {
             if let Err(e) = reader.SetCurrentMediaType(VIDEO, None, &pick.ty) {
+                if diagnose::is_known(&e) {
+                    return Err(e.into()); // busy, blocked or gone: not the format's fault
+                }
                 let labels: Vec<&str> = all.iter().map(|o| o.label.as_str()).collect();
                 return Err(problem(
                     "The capture card refused this video format\nPress F2 and set Video format to Auto.",
@@ -513,6 +482,11 @@ impl Capture {
     /// Shows a frame. What goes wrong here is the graphics side, never the card: the card stays open, its frames are
     /// dropped until there is a device again.
     fn draw(&mut self, f: Frame, arrival: f64) {
+        if self.black.check(&f, tick64()) {
+            self.sh.set_problem(diagnose::black());
+        } else {
+            self.sh.set_status("", "", false);
+        }
         if self.mended()
             && let Err(e) = self.show(f, arrival)
         {
@@ -761,12 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn problems() {
-        let e: anyhow::Error = windows::core::Error::from_hresult(windows::core::HRESULT(0x80070005u32 as i32)).into();
-        let p = CaptureProblem::from(e);
-        assert!(p.message.starts_with("Windows is blocking") && p.detail.starts_with("0x80070005"));
-        assert!(CaptureProblem::from(anyhow::anyhow!("x")).message.starts_with("The capture stopped"));
-        assert_eq!(CaptureProblem::from(problem("a", "b").into()).detail, "b");
+    fn pauses_get_longer() {
         assert!((0..20).map(pause_after).is_sorted() && pause_after(1) == 1000 && pause_after(99) == 15000);
     }
 }

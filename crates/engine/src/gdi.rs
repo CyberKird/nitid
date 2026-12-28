@@ -14,6 +14,10 @@ const CARD: u32 = argb(226, 22, 22, 24);
 const BORDER: u32 = argb(200, 62, 62, 68);
 const HEAD: u32 = argb(255, 236, 236, 238);
 const BODY: u32 = argb(255, 188, 188, 194);
+// Buttons: the main one light, the others like the card; then the same under the mouse
+const MAIN: [u32; 2] = [argb(255, 222, 222, 225), argb(255, 255, 255, 255)];
+const MAIN_TEXT: u32 = argb(255, 22, 22, 24);
+const OTHER: [u32; 2] = [argb(255, 44, 44, 49), argb(255, 66, 66, 72)];
 const PNG: GUID = GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
 
 fn startup() {
@@ -75,6 +79,18 @@ pub struct Image {
     pub w: i32,
     pub h: i32,
     pub px: Vec<u8>,
+    /// Where the buttons are in it (x, y, w, h)
+    pub buttons: Vec<[i32; 4]>,
+}
+
+/// Something to click at the bottom of a card
+#[derive(Clone, Debug, PartialEq)]
+pub struct Button {
+    pub label: String,
+    /// the longest label it will have: its size does not change with the text
+    pub longest: &'static str,
+    pub main: bool,
+    pub hot: bool,
 }
 
 struct Canvas {
@@ -106,7 +122,7 @@ const fn argb(a: u32, r: u32, g: u32, b: u32) -> u32 {
 
 /// The overlay card (Renderer.OverlayImage). Look: the settings window's theme, a rounded dark card, first line semibold,
 /// the rest dimmer. s: the window's scale. center: a status message (bigger), else stats and tips.
-pub fn overlay_card(text: &str, s: f32, center: bool) -> Image {
+pub fn overlay_card(text: &str, s: f32, center: bool, buttons: &[Button]) -> Image {
     startup();
     let (head, body) = text.split_once('\n').unwrap_or((text, ""));
     let (head, body) = (wide(head), wide(body));
@@ -131,9 +147,18 @@ pub fn overlay_card(text: &str, s: f32, center: bool) -> Image {
         };
         let hs = measure(&head, &f_head);
         let bs = if has_body { measure(&body, &f_body) } else { (0.0, 0.0) };
-        let tw = hs.0.max(bs.0).ceil() as i32;
+        // the buttons in a row below the text
+        let (bh, apart, inner) = ((36.0 * s) as i32, (10.0 * s) as i32, (18.0 * s) as i32);
+        let lead = (3.0 * s) as i32; // GDI+ starts a text a little to the right
+        let wide_to: Vec<i32> = buttons
+            .iter()
+            .map(|b| [b.label.as_str(), b.longest].iter().map(|t| measure(&wide(t), &f_body).0.ceil() as i32).max().unwrap_or(0) + 2 * inner)
+            .collect();
+        let row = wide_to.iter().sum::<i32>() + apart * (buttons.len() as i32 - 1).max(0) + lead;
+        let foot = if buttons.is_empty() { 0 } else { (18.0 * s) as i32 + bh };
+        let tw = (hs.0.max(bs.0).ceil() as i32).max(row);
         let w = tw + 2 * pad_x;
-        let h = (hs.1 + if has_body { gap as f32 + bs.1 } else { 0.0 }).ceil() as i32 + 2 * pad_y;
+        let h = (hs.1 + if has_body { gap as f32 + bs.1 } else { 0.0 }).ceil() as i32 + foot + 2 * pad_y;
 
         let c = Canvas::new(w, h, PARGB32);
         GdipGraphicsClear(c.g, 0x00FF_FFFF);
@@ -160,6 +185,33 @@ pub fn overlay_card(text: &str, s: f32, center: bool) -> Image {
         if has_body {
             draw(&body, &f_body, BODY, pad_y as f32 + hs.1 + gap as f32, bs.1);
         }
+        let mut places = Vec::new();
+        let mut x = pad_x + lead;
+        GdipSetStringFormatAlign(fmt, StringAlignmentCenter);
+        GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
+        for (b, bw) in buttons.iter().zip(&wide_to) {
+            let y = h - pad_y - bh;
+            let (fills, ink) = if b.main { (MAIN, MAIN_TEXT) } else { (OTHER, HEAD) };
+            let path = round_rect(x as f32 + 0.5, y as f32 + 0.5, *bw as f32 - 1.0, bh as f32 - 1.0, 8.0 * s);
+            let (mut fill, mut text) = (null_mut(), null_mut());
+            GdipCreateSolidFill(fills[b.hot as usize], &mut fill);
+            GdipFillPath(c.g, fill.cast(), path);
+            GdipDeleteBrush(fill.cast());
+            if !b.main {
+                let mut pen = null_mut();
+                GdipCreatePen1(BORDER, 1.0, UnitWorld, &mut pen);
+                GdipDrawPath(c.g, pen, path);
+                GdipDeletePen(pen);
+            }
+            GdipDeletePath(path);
+            let label = wide(&b.label);
+            GdipCreateSolidFill(ink, &mut text);
+            let area = RectF { X: x as f32, Y: y as f32, Width: *bw as f32, Height: bh as f32 };
+            GdipDrawString(c.g, PCWSTR(label.as_ptr()), label.len() as i32 - 1, f_body.0, &area, fmt, text.cast());
+            GdipDeleteBrush(text.cast());
+            places.push([x, y, *bw, bh]);
+            x += bw + apart;
+        }
         GdipDeleteStringFormat(fmt);
 
         let mut px = vec![0u8; (w * h * 4) as usize];
@@ -173,7 +225,7 @@ pub fn overlay_card(text: &str, s: f32, center: bool) -> Image {
             }
             GdipBitmapUnlockBits(c.bmp, &mut d);
         }
-        Image { w, h, px }
+        Image { w, h, px, buttons: places }
     }
 }
 

@@ -4,9 +4,10 @@
 //! logs stay untouched.
 
 use super::*;
-use crate::capture::LOSE;
+use crate::capture::{LOSE, NO_CARD};
 use crate::engine::{Command, Shared};
-use crate::{clip_grab, looks, mask_editor};
+use crate::util::lock;
+use crate::{clip_grab, diagnose, looks, mask_editor, pnp};
 use crate::pacer;
 use crate::{Action, Event, Settings};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -167,6 +168,38 @@ pub fn run(clip: &Path) -> anyhow::Result<i32> {
     t.post(WM_KEYUP, VK_B.0 as usize, 0);
     let same = (lag(&held) - lag(&stats)).abs() < 5.0;
     t.c.check(same && held.contains("  generated "), format!("frame generation goes on while B is held (delay {} ms, before {} ms)", lag(&held), lag(&stats)));
+    // a card that is switched off in Windows: the picture says so, and its buttons work. Nothing on the PC is touched.
+    *lock(&diagnose::PRETEND) = Some(Vec::new());
+    let card = pnp::Device { id: r"USB\VID_0FD9&PID_0076\SERIAL".into(), name: "Game Capture HD60 S".into(), state: pnp::State::Disabled, driver: "1.1".into() };
+    *lock(&NO_CARD) = Some(card);
+    t.wait(3, |status, _| status.contains("disabled in Windows"));
+    sleep_ms(200);
+    let at = |t: &Test, a: Action| lock(&t.sh.buttons).iter().find(|b| b.0 == a).map(|(_, r)| (r[0] + r[2] / 2, r[1] + r[3] / 2)).unwrap_or_default();
+    let done = || lock(&diagnose::PRETEND).clone().unwrap_or_default();
+    let (enable, copy) = (at(&t, Action::EnableCard), at(&t, Action::CopyDiagnostics));
+    t.c.check(enable != (0, 0) && copy != (0, 0) && done().is_empty(), "a disabled card is named, nothing happens by itself");
+    t.mouse(WM_LBUTTONDOWN, enable.0, enable.1);
+    t.mouse(WM_LBUTTONUP, 5, 5);
+    sleep_ms(200);
+    t.c.check(done().is_empty(), "nor when the mouse is let go elsewhere");
+    t.mouse(WM_MOUSEMOVE, enable.0, enable.1);
+    t.mouse(WM_LBUTTONDOWN, enable.0, enable.1);
+    t.mouse(WM_LBUTTONUP, enable.0, enable.1);
+    sleep_ms(300);
+    t.c.check(done() == [r"enable USB\VID_0FD9&PID_0076\SERIAL"], "a click asks Windows to enable it, once");
+    t.mouse(WM_LBUTTONDOWN, copy.0, copy.1);
+    t.mouse(WM_LBUTTONUP, copy.0, copy.1);
+    sleep_ms(300);
+    let text = done().pop().unwrap_or_default();
+    println!("  {}", text.replace('\n', "\n  "));
+    t.c.check(text.contains("The capture card is disabled in Windows") && !text.contains("SERIAL"), "the diagnostics are copied, without the serial number");
+    *lock(&NO_CARD) = None;
+    t.wait(3, |status, _| status.is_empty());
+    sleep_ms(200);
+    t.c.check(t.sh.texts().0.is_empty() && lock(&t.sh.buttons).is_empty(), "gone once the picture is back");
+    t.key(VK_F9); // the window still listens
+    *lock(&diagnose::PRETEND) = None;
+    sleep_ms(1500);
     // the graphics device goes away: the picture and frame generation come back by themselves
     for (how, what) in [(1, "the renderer's device"), (2, "the model's device")] {
         let shown = |t: &Test| t.sh.texts().1.contains("  generated ");

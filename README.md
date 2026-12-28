@@ -22,6 +22,7 @@ Tested with the HD60 S. Cards that appear as a normal Windows camera, like the 4
 - Optional playback of the card's audio through WASAPI, kept in sync with the picture.
 - Skip repeated frames (`D`): the window follows the game's real frame rate instead of the card's fixed 60, so frame generation tools see the true source rate.
 - Frame generation (`G`, experimental): RIFE 4.22 lite through ONNX Runtime DirectML, for 1080p sources. It builds the in-between frames on the GPU and outputs 60, 90 or 120 fps (`O`). `A` picks it automatically.
+- When there is no picture, the card on the screen names the cause (disabled in Windows, no driver, busy, unplugged, camera privacy, no signal, black picture) and the next step. "Copy diagnostics" puts a text for a bug report on the clipboard, without your name or folders.
 - Stats overlay (`I`), vsync, exclusive fullscreen, always on top.
 
 ## Keys

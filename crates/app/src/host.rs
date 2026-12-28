@@ -9,6 +9,8 @@ pub trait Host {
     fn formats(&self) -> Vec<Fmt>;
     /// The capture device in use
     fn card(&self) -> String;
+    /// It is switched off in Windows
+    fn card_disabled(&self) -> bool;
     fn audio_devices(&self) -> AudioDevices;
     fn refresh_audio_devices(&self);
     fn lut_files(&self) -> Vec<String>;
@@ -31,6 +33,9 @@ impl Host for Engine {
     }
     fn card(&self) -> String {
         Engine::card(self)
+    }
+    fn card_disabled(&self) -> bool {
+        Engine::card_disabled(self)
     }
     fn audio_devices(&self) -> AudioDevices {
         Engine::audio_devices(self)
@@ -77,6 +82,9 @@ impl Host for Dummy {
     }
     fn card(&self) -> String {
         "Game Capture HD60 S".into()
+    }
+    fn card_disabled(&self) -> bool {
+        self.no_picture
     }
     fn audio_devices(&self) -> AudioDevices {
         if self.no_picture {

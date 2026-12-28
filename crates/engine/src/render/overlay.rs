@@ -24,6 +24,15 @@ pub struct OverlayGpu {
     mask: Option<Srv>,
 }
 
+/// Where a card of w x h goes in a picture of bw x bh
+pub(super) fn place(center: bool, w: i32, h: i32, bw: i32, bh: i32) -> Area {
+    if center {
+        return Area { x: ((bw - w) / 2).max(0), y: ((bh - h) / 2).max(0), w: w.min(bw), h: h.min(bh) };
+    }
+    let m = 16 * (bw / 1920).max(1);
+    Area { x: m, y: m, w: w.min(bw - m), h: h.min(bh - m) }
+}
+
 impl Core {
     /// Render thread, after the picture and before Present, premultiplied alpha
     pub(super) fn draw_overlay(&mut self) -> anyhow::Result<()> {
@@ -48,14 +57,7 @@ impl Core {
         drop(o);
         let Some((_, srv, w, h)) = self.over.card.clone() else { return Ok(()) };
         self.overlay_shaders()?;
-        let (bw, bh) = (self.bw, self.bh);
-        let area = if self.over.center {
-            Area { x: ((bw - w) / 2).max(0), y: ((bh - h) / 2).max(0), w: w.min(bw), h: h.min(bh) }
-        } else {
-            let m = 16 * (bw / 1920).max(1);
-            Area { x: m, y: m, w: w.min(bw - m), h: h.min(bh - m) }
-        };
-        self.blend(&srv, &[area]);
+        self.blend(&srv, &[place(self.over.center, w, h, self.bw, self.bh)]);
         Ok(())
     }
 

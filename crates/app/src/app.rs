@@ -73,6 +73,7 @@ impl Ctl {
         World {
             devices: self.host.devices(),
             card: self.host.card(),
+            card_disabled: self.host.card_disabled(),
             formats: self.host.formats().into_iter().map(|f| (f.key, f.label)).collect(),
             monitors: win::monitors()
                 .into_iter()
@@ -354,7 +355,7 @@ impl Ctl {
 
     pub fn open_menu(&mut self, x: i32, y: i32, cx: &mut Context<Self>) {
         Self::put_away(self.sub.clone(), cx);
-        let items = menu(&self.cfg, self.gpu.as_ref());
+        let items = menu(&self.cfg, self.gpu.as_ref(), self.host.card_disabled());
         let owner = self.host.window();
         cx.spawn(async move |this, cx| {
             let (wa, scale) = win::screen_at(x, y);

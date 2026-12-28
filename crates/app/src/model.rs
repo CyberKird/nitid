@@ -174,6 +174,8 @@ pub struct World {
     pub devices: Vec<String>,
     /// the one in use
     pub card: String,
+    /// the saved one is switched off in Windows
+    pub card_disabled: bool,
     /// (key, label)
     pub formats: Vec<(String, String)>,
     /// (device name, what the list shows)
@@ -204,6 +206,9 @@ impl Pick {
         };
         let plain = |names: &[String]| names.iter().map(|n| opt(n.as_str(), "")).collect::<Vec<_>>();
         match self {
+            Pick::Device if w.devices.is_empty() && w.card_disabled => {
+                Options { enabled: true, ..note("Disabled in Windows", "The preview says how to enable it.") }
+            }
             Pick::Device if w.devices.is_empty() => {
                 Options { enabled: true, ..note("No capture card found", "Plug it into a USB 3 port. The Elgato HD60 S also needs the Elgato driver.") }
             }
@@ -491,14 +496,14 @@ fn look_label(s: &Settings) -> String {
 }
 
 /// The right-click menu. An item with a key runs exactly what that key runs, so the two can never disagree.
-pub fn menu(s: &Settings, gpu: Option<&Gpu>) -> Vec<Item> {
+pub fn menu(s: &Settings, gpu: Option<&Gpu>, card_disabled: bool) -> Vec<Item> {
     let entry = |text: String, key, check, act| Item::Entry { text, key, check, act };
     let key = |text: &str, a, k| entry(text.into(), k, None, Act::Key(a));
     let tog = |text: &str, a, k, on| entry(text.into(), k, Some(on), Act::Key(a));
     let flip = |text: &str, sw: Switch| entry(text.into(), "", Some(sw.get(s)), Act::Flip(sw));
     let sub = |text: &str, items| entry(text.into(), "", None, Act::Sub(items));
     let exclusive = if gpu.is_none_or(|g| g.vendor == "AMD") { "Exclusive fullscreen (for AMD AFMF)" } else { "Exclusive fullscreen (only AMD AFMF needs it)" };
-    vec![
+    let mut items = vec![
         Item::Head("Nitid".into(), gpu.map_or(String::new(), |g| g.label.clone())),
         key("Settings...", Action::OpenSettings, "F2"),
         Item::Sep,
@@ -541,10 +546,16 @@ pub fn menu(s: &Settings, gpu: Option<&Gpu>) -> Vec<Item> {
             Item::Sep,
             flip("Latency log", Switch::LatencyLog),
             flip("Latency marker", Switch::LatencyMarker),
+            Item::Sep,
+            key("Copy diagnostics", Action::CopyDiagnostics, ""),
         ]),
         Item::Sep,
         key("Quit Nitid", Action::Quit, "Esc"),
-    ]
+    ];
+    if card_disabled {
+        items.insert(2, key("Enable the capture card...", Action::EnableCard, ""));
+    }
+    items
 }
 
 #[cfg(test)]
@@ -557,6 +568,7 @@ mod tests {
             formats: vec![("k1".into(), "1080p".into())],
             monitors: vec![(r"\\.\DISPLAY1".into(), opt("Monitor 1", ""))],
             card: "Game Capture HD60 S".into(),
+            card_disabled: false,
             audio: AudioDevices::Known { inputs: vec!["Mic".into(), "HD60 S Audio (x)".into()], outputs: vec!["Speakers".into()], own: Some(1) },
             luts: vec!["a.cube".into(), "b.cube".into()],
         }
@@ -614,6 +626,7 @@ mod tests {
         assert!(!Pick::Lut.options(&s, &w).enabled);
         assert!(!Pick::AudioOut.options(&s, &w).enabled);
         assert_eq!(Pick::Device.set(0, &mut s, &w), None);
+        assert_eq!(Pick::Device.options(&s, &World { card_disabled: true, ..w.clone() }).list[0].title, "Disabled in Windows");
         let input = |audio| Pick::AudioIn.options(&Settings::default(), &World { audio, ..w.clone() });
         assert_eq!(input(AudioDevices::NoPicture).list[0].detail, "Available once there is a picture.");
         assert!(input(AudioDevices::Reading).list[0].title.starts_with("Reading"));
@@ -631,6 +644,12 @@ mod tests {
         assert_eq!(Pick::Device.options(&s, &w).sel, Some(1), "the card that stands in for the saved one");
         w.card = String::new();
         assert_eq!(Pick::Device.options(&s, &w).sel, None);
+    }
+
+    #[test]
+    fn enabling_the_card_is_offered_only_when_it_is_off() {
+        let offered = |off| menu(&Settings::default(), None, off).iter().any(|i| matches!(i, Item::Entry { act: Act::Key(Action::EnableCard), .. }));
+        assert!(offered(true) && !offered(false));
     }
 
     #[test]

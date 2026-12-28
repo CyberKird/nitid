@@ -3,8 +3,10 @@
 
 use crate::audio::{self, AudioBridge, Card};
 use crate::card_audio::{CardAudio, Key};
+use crate::diagnose::{self, CaptureProblem, Facts};
 use crate::fg::live::DUMP;
 use crate::fg::presenter::FgPresenter;
+use crate::gdi::{self, Button, Image};
 use crate::mask_editor::{self, MaskEditor};
 use crate::render::Renderer;
 use crate::settings::{LOOK_LUT, SHARPNESS_STEPS, Settings, sharpness_index, valid_rate};
@@ -21,6 +23,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Media::timeBeginPeriod;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentProcess, HIGH_PRIORITY_CLASS, SetPriorityClass};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ExtractIconExW;
@@ -69,6 +72,55 @@ struct Status {
     detail: String,
     /// a problem the user can act on: the card also says where the settings and the menu are
     help: bool,
+    /// the capture card that is switched off in Windows
+    enable: Option<String>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+enum Enabling {
+    #[default]
+    Not,
+    /// Windows is asking the user, or doing it
+    Now,
+    Failed(String),
+}
+
+const COPIED: &str = "Diagnostics copied";
+
+/// The card for a status: its text, and what can be clicked on it
+fn card(s: &Status, stats: bool, enabling: &Enabling, copied: bool) -> (String, Vec<(Action, Button)>) {
+    let detail = match (s.detail.as_str(), stats) {
+        ("", _) => String::new(),
+        (d, true) => format!("\n\n{d}"),
+        _ => "\nPress I for details.".into(),
+    };
+    let failed = match enabling {
+        Enabling::Failed(why) if s.enable.is_some() => format!("\nWindows did not enable it. {why}"),
+        _ => String::new(),
+    };
+    let help = if s.help { "\nF2 settings  ·  right-click for the menu" } else { "" };
+    let button = |label: &str, longest, main| Button { label: label.into(), longest, main, hot: false };
+    let mut buttons = Vec::new();
+    if s.enable.is_some() {
+        let label = if *enabling == Enabling::Now { "Asking Windows..." } else { "Enable the card" };
+        buttons.push((Action::EnableCard, button(label, "Asking Windows...", true)));
+    }
+    if s.help {
+        buttons.push((Action::CopyDiagnostics, button(if copied { "Copied" } else { "Copy diagnostics" }, "Copy diagnostics", false)));
+    }
+    (format!("{}{failed}{detail}{help}", s.text), buttons)
+}
+
+/// --cardsheet: the cards of all these problems, as the window draws them
+pub fn cards_for(problems: Vec<CaptureProblem>, scale: f32) -> Vec<Image> {
+    let status = |p: CaptureProblem| Status { text: p.message, detail: p.detail, help: true, enable: p.enable };
+    let one = |(i, p)| {
+        let (text, buttons) = card(&status(p), i == 1, &Enabling::Not, false);
+        let mut buttons: Vec<Button> = buttons.into_iter().map(|b| b.1).collect();
+        buttons[0].hot = i == 1;
+        gdi::overlay_card(&text, scale, true, &buttons)
+    };
+    problems.into_iter().enumerate().map(one).collect()
 }
 
 /// State shared by the window thread, the capture thread and the app's handle
@@ -96,6 +148,10 @@ pub struct Shared {
     /// the frame generation present thread, once it exists
     pub presenter: Mutex<Option<Arc<FgPresenter>>>,
     closed: (Mutex<bool>, Condvar),
+    /// how switching the card on is going: the button's text, and what went wrong
+    enabling: Mutex<Enabling>,
+    /// the buttons on the picture, in client pixels; the window thread's
+    pub buttons: Mutex<Vec<(Action, [i32; 4])>>,
     /// --enginetest: the renderer's controls
     ctl: Mutex<Option<Arc<crate::render::Controls>>>,
 }
@@ -122,6 +178,8 @@ impl Shared {
             audio: CardAudio::new(),
             presenter: Mutex::new(None),
             closed: (Mutex::new(false), Condvar::new()),
+            enabling: Mutex::default(),
+            buttons: Mutex::default(),
             ctl: Mutex::default(),
         }
     }
@@ -172,9 +230,23 @@ impl Shared {
         if s.text == text && s.detail == detail {
             return;
         }
-        *s = Status { text: text.into(), detail: detail.into(), help: help && !text.is_empty() };
+        *s = Status { text: text.into(), detail: detail.into(), help: help && !text.is_empty(), enable: None };
         drop(s);
         self.post(WM_HUD);
+    }
+
+    pub fn set_problem(&self, p: CaptureProblem) {
+        let new = Status { text: p.message, detail: p.detail, help: true, enable: p.enable };
+        let mut s = lock(&self.status);
+        if *s != new {
+            *s = new;
+            drop(s);
+            self.post(WM_HUD);
+        }
+    }
+
+    pub fn disabled_card(&self) -> Option<String> {
+        lock(&self.status).enable.clone()
     }
 
     pub fn set_stats(&self, text: String) {
@@ -376,9 +448,8 @@ fn changed_by(a: Action, s: &Settings) -> Option<(Settings, bool)> {
         // to the next 5, and louder also means audible again
         Action::VolumeUp => (s.volume, s.mute) = ((s.volume / VOLUME_STEP + 1) * VOLUME_STEP, false),
         Action::VolumeDown => s.volume = (s.volume - 1).max(0) / VOLUME_STEP * VOLUME_STEP,
-        Action::Escape | Action::EditMasks | Action::OpenSettings | Action::SaveClip | Action::DumpFrames | Action::Quit => {
-            return None;
-        }
+        Action::Escape | Action::EditMasks | Action::OpenSettings | Action::SaveClip | Action::DumpFrames | Action::EnableCard
+        | Action::CopyDiagnostics | Action::Quit => return None,
     }
     s.volume = s.volume.clamp(0, 100);
     Some((s, relayout))
@@ -401,8 +472,11 @@ struct Window {
     tip: Cell<&'static str>,
     /// what a key just did, for a moment
     note: RefCell<String>,
-    /// what the overlay was drawn from (centred, dpi, text), to draw it only when it changes
-    shown_overlay: RefCell<(bool, u32, String)>,
+    /// what the overlay was drawn from (centred, dpi, text, buttons, window size), to draw it only when it changes
+    shown_overlay: RefCell<(bool, u32, String, Vec<Button>, (i32, i32))>,
+    /// the button under the mouse, and the one the left button went down on
+    hot: Cell<Option<Action>>,
+    armed: Cell<Option<Action>>,
     title: RefCell<String>,
     cursor_hidden: Cell<bool>,
     double_click: Cell<bool>,
@@ -483,6 +557,8 @@ fn open(sh: &Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) -> anyhow
         tip: Cell::new(if first_run { welcome } else { "" }),
         note: RefCell::default(),
         shown_overlay: RefCell::default(),
+        hot: Cell::new(None),
+        armed: Cell::new(None),
         title: RefCell::new(TITLE.into()),
         cursor_hidden: Cell::new(false),
         double_click: Cell::new(false),
@@ -609,6 +685,7 @@ impl Window {
                 let (w, h) = (lp.0 & 0xFFFF, lp.0 >> 16 & 0xFFFF);
                 if w > 0 && h > 0 {
                     self.r.ctl.set_target(w as i32, h as i32); // 0 x 0 = minimized
+                    self.update_hud(); // the buttons move with the middle
                 }
             }
             WM_ERASEBKGND => return Some(LRESULT(1)), // the swap chain paints everything
@@ -641,6 +718,9 @@ impl Window {
                 return Some(LRESULT(1));
             }
             WM_TIMER if wp.0 == T_CURSOR => {
+                if !lock(&self.sh.buttons).is_empty() {
+                    return Some(LRESULT(0)); // something to click: the cursor stays, the timer goes on
+                }
                 let mut p = POINT::default();
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd), T_CURSOR);
@@ -682,7 +762,15 @@ impl Window {
                     self.set_cursor();
                 }
                 unsafe { SetTimer(Some(self.hwnd), T_CURSOR, 1500, None) };
+                self.point(self.button_at(at));
                 self.edit(|m, size| m.moved(at, size));
+            }
+            WM_MOUSELEAVE => self.point(None),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.button_at(at).is_some() => self.armed.set(self.button_at(at)),
+            WM_LBUTTONUP if self.armed.get().is_some() => {
+                if let Some(a) = self.armed.take().filter(|a| self.button_at(at) == Some(*a)) {
+                    self.run(a);
+                }
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 self.double_click.set(msg == WM_LBUTTONDBLCLK);
@@ -720,7 +808,71 @@ impl Window {
     }
 
     fn set_cursor(&self) {
-        unsafe { SetCursor(if self.cursor_hidden.get() { None } else { LoadCursorW(None, IDC_ARROW).ok() }) };
+        let shape = if self.hot.get().is_some() { IDC_HAND } else { IDC_ARROW };
+        unsafe { SetCursor(if self.cursor_hidden.get() { None } else { LoadCursorW(None, shape).ok() }) };
+    }
+
+    /// The button of the card on the picture at a place in the window
+    fn button_at(&self, p: (i32, i32)) -> Option<Action> {
+        let has = |r: &[i32; 4]| (r[0]..r[0] + r[2]).contains(&p.0) && (r[1]..r[1] + r[3]).contains(&p.1);
+        lock(&self.sh.buttons).iter().find(|(_, r)| has(r)).map(|b| b.0)
+    }
+
+    fn point(&self, a: Option<Action>) {
+        if self.hot.replace(a) == a {
+            return;
+        }
+        if a.is_some() {
+            let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+            let _ = unsafe { TrackMouseEvent(&mut t) };
+        }
+        self.set_cursor();
+        self.update_hud();
+    }
+
+    /// The user asked for it: Windows wants a yes from them before anything happens
+    fn enable_card(&self) {
+        let Some(id) = self.sh.disabled_card() else { return };
+        if std::mem::replace(&mut *lock(&self.sh.enabling), Enabling::Now) == Enabling::Now {
+            return;
+        }
+        self.update_hud();
+        let (sh, owner) = (self.sh.clone(), self.hwnd.0 as isize);
+        std::thread::spawn(move || {
+            let done = diagnose::enable(&id, owner);
+            if done == Ok(true) {
+                sh.restart.store(true, Release); // look for the card now, not after the pause
+            }
+            *lock(&sh.enabling) = done.err().map_or(Enabling::Not, Enabling::Failed);
+            sh.post(WM_HUD);
+        });
+    }
+
+    fn copy_diagnostics(&self) {
+        let (cfg, status) = (self.sh.settings(), lock(&self.sh.status).clone());
+        // names of sound devices and LUT files are the user's own
+        let mut shown = (*cfg).clone();
+        let chosen = |s: &mut String, default: &str| if s != default { *s = "chosen".into() };
+        chosen(&mut shown.audio_in, crate::settings::DEFAULT_AUDIO_IN);
+        chosen(&mut shown.audio_out, "");
+        chosen(&mut shown.look_lut, "");
+        chosen(&mut shown.monitor_id, "");
+        let mut private = vec![cfg.audio_out.clone(), cfg.look_lut.clone(), cfg.look_lut.trim_end_matches(".cube").to_string()];
+        if cfg.audio_in != crate::settings::DEFAULT_AUDIO_IN {
+            private.push(cfg.audio_in.clone());
+        }
+        let text = diagnose::report(&Facts {
+            saved: cfg.device.clone(),
+            devices: lock(&self.sh.devices).clone(),
+            formats: lock(&self.sh.formats).len(),
+            status: status.text,
+            detail: status.detail,
+            stats: lock(&self.sh.stats).clone(),
+            settings: serde_json::to_string(&shown).unwrap_or_default(),
+            private,
+        });
+        let done = diagnose::copy(&text, self.hwnd.0 as isize);
+        self.say(if done { COPIED.into() } else { "The clipboard is in use, try again".into() });
     }
 
     fn drain(&self) {
@@ -757,6 +909,8 @@ impl Window {
             Action::OpenSettings => self.sh.send(Event::OpenSettings),
             Action::SaveClip | Action::DumpFrames if !clip_grab::DEV.load(Acquire) => {}
             Action::SaveClip => clip_grab::save(),
+            Action::EnableCard => self.enable_card(),
+            Action::CopyDiagnostics => self.copy_diagnostics(),
             _ => DUMP.store(1, Release), // DumpFrames: real + generated frames (fg/live.rs)
         }
     }
@@ -847,16 +1001,13 @@ impl Window {
         let stats = if cfg.stats { lock(&self.sh.stats).clone() } else { String::new() };
         let hint = self.masks.borrow().hint();
         let center = hint.is_none() && !status.text.is_empty();
+        let mut buttons = Vec::new();
         let text = if let Some(h) = hint {
             h
         } else if center {
-            let detail = match (status.detail.as_str(), cfg.stats) {
-                ("", _) => String::new(),
-                (d, true) => format!("\n\n{d}"),
-                _ => "\nPress I for details.".into(),
-            };
-            let help = if status.help { "\nF2 settings  ·  right-click for the menu" } else { "" };
-            format!("{}{detail}{help}", status.text)
+            let text;
+            (text, buttons) = card(&status, cfg.stats, &lock(&self.sh.enabling), *self.note.borrow() == COPIED);
+            text
         } else if self.r.ctl.original.load(Acquire) {
             "Original".into()
         } else if !self.note.borrow().is_empty() {
@@ -867,9 +1018,14 @@ impl Window {
             stats.clone()
         };
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
-        let key = (center, dpi, text);
+        let (actions, mut buttons): (Vec<Action>, Vec<Button>) = buttons.into_iter().unzip();
+        for (a, b) in actions.iter().zip(&mut buttons) {
+            b.hot = self.hot.get() == Some(*a);
+        }
+        let key = (center, dpi, text, buttons, client_size(self.hwnd));
         if *self.shown_overlay.borrow() != key {
-            self.r.ctl.set_overlay(&key.2, dpi as f32 / 96.0, center);
+            let places = self.r.ctl.set_card(&key.2, dpi as f32 / 96.0, center, &key.3);
+            *lock(&self.sh.buttons) = actions.into_iter().zip(places).collect();
             self.shown_overlay.replace(key);
         }
         // also readable from the taskbar

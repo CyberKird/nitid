@@ -10,6 +10,7 @@ mod capture;
 mod card_audio;
 mod clip_grab;
 mod delay_line;
+mod diagnose;
 mod display_clock;
 mod display_mode;
 mod engine;
@@ -83,6 +84,9 @@ pub enum Action {
     Mute,
     VolumeUp,
     VolumeDown,
+    /// Switches the capture card on in Windows, after Windows has asked the user; only while it is disabled
+    EnableCard,
+    CopyDiagnostics,
     Quit,
 }
 
@@ -157,6 +161,11 @@ impl Engine {
     /// The capture device in use, "" before the first one. Differs from the saved one while that is unplugged.
     pub fn card(&self) -> String {
         util::lock(&self.sh.card).name.clone()
+    }
+
+    /// The capture card is switched off in Windows: Action::EnableCard can change that
+    pub fn card_disabled(&self) -> bool {
+        self.sh.disabled_card().is_some()
     }
 
     /// The audio devices for the settings window (AudioNames.cs), read in the background after 6 s of steady video: reading

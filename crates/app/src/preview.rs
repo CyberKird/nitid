@@ -63,7 +63,7 @@ async fn shoot(ctl: &WeakEntity<Ctl>, cx: &mut AsyncApp, args: &[String]) -> any
     let snap = |h: isize| win::snapshot(h).ok_or_else(|| anyhow::anyhow!("no picture"));
 
     let shot = if has("menu") {
-        let items = ctl.update(cx, |c, _| menu(&c.cfg, c.gpu.as_ref()))?;
+        let items = ctl.update(cx, |c, _| menu(&c.cfg, c.gpu.as_ref(), c.host.card_disabled()))?;
         let mut parts = Vec::new();
         let h = Ctl::popup_for_picture(ctl, cx, Content::Menu { items: items.clone(), level: 0 }, Some(4), scale).await?;
         settle(cx).await;

@@ -14,9 +14,11 @@
 //!                                             the output lost and changed
 //!   --latsynth <dir>                          the latency log with a synthetic session (lat_log.rs)
 //!   --overlaytest <out.png> <scale> <center|corner> <text>    the overlay card alone
+//!   --cardsheet <out.png> <scale>             every card about a missing picture, on one page (cardsheet.rs)
 //! Output goes to the console; the app itself has none, so redirect it.
 
 mod audiotest;
+mod cardsheet;
 mod comparetest;
 mod enginetest;
 mod fgtest;
@@ -81,9 +83,10 @@ pub fn run(args: &[String]) -> Option<i32> {
         }),
         ["--latsynth", dir, ..] => Box::new(move || Ok(lat_log::self_test(Path::new(dir)))),
         ["--overlaytest", out, scale, place, text, ..] => Box::new(move || {
-            let i = gdi::overlay_card(&text.replace("\\n", "\n"), scale.parse()?, place == "center");
+            let i = gdi::overlay_card(&text.replace("\\n", "\n"), scale.parse()?, place == "center", &[]);
             Ok(!gdi::save_png(i.w, i.h, &i.px, Path::new(out)) as i32)
         }),
+        ["--cardsheet", out, scale, ..] => Box::new(move || cardsheet::run(Path::new(out), scale.parse()?)),
         ["--gpucheck", ..] => {
             let quiet = a.contains(&"--nobox");
             Box::new(move || Ok(gpucheck::run(quiet)))

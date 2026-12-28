@@ -85,6 +85,18 @@ async fn checks(ctl: &gpui::Entity<Ctl>, host: &Rc<Dummy>, cx: &mut AsyncApp) ->
     click(cx, h, p).await;
     check("always on top moves the window", cfg(cx).top_most && last() == "apply false true");
 
+    let p = place(cx, "Mute");
+    click(cx, h, p).await;
+    check("mute does not restart anything", cfg(cx).mute && last() == "apply false false");
+    let r = cx.update(|cx| {
+        let v = s.view.read(cx);
+        v.track_of(v.row_named("Volume"))
+    });
+    input::press(h, r.x + r.w * 0.4, r.y + r.h / 2.0);
+    input::release(h, r.x + r.w * 0.4, r.y + r.h / 2.0);
+    wait(cx, 150).await;
+    check("the volume fader", cfg(cx).volume == 40 && last() == "apply false false");
+
     let p = place(cx, "Capture device");
     click(cx, h, p).await;
     wait(cx, 250).await;
@@ -168,6 +180,7 @@ async fn checks(ctl: &gpui::Entity<Ctl>, host: &Rc<Dummy>, cx: &mut AsyncApp) ->
         wait(cx, 1).await;
     }
     check(&format!("F2 shows it again ({} ms)", t.elapsed().as_millis()), win::visible(h));
+    check("and asks for the audio devices again", last() == "refresh audio");
     wait(cx, 400).await;
 
     cx.update(|cx| ctl.update(cx, |c, cx| c.event(Event::OpenMenu { x: -25000, y: -25000 }, cx)));
@@ -183,6 +196,16 @@ async fn checks(ctl: &gpui::Entity<Ctl>, host: &Rc<Dummy>, cx: &mut AsyncApp) ->
             middle(v.row_rect(i).unwrap())
         })
     };
+    let p = entry(cx, &menu.view, "Volume");
+    click(cx, menu.hwnd, p).await;
+    wait(cx, 300).await;
+    let [_, _, sub] = cx.update(|cx| ctl.read(cx).popups_for_test());
+    let Some(sub) = sub else { anyhow::bail!("no volume submenu") };
+    let p = entry(cx, &sub.view, "75 %");
+    click(cx, sub.hwnd, p).await;
+    check("a volume from the menu, audible again", cfg(cx).volume == 75 && !cfg(cx).mute && !win::visible(menu.hwnd));
+    cx.update(|cx| ctl.update(cx, |c, cx| c.event(Event::OpenMenu { x: -25000, y: -25000 }, cx)));
+    wait(cx, 600).await;
     let p = entry(cx, &menu.view, "Picture");
     input::point(menu.hwnd, p.0, p.1);
     wait(cx, win::menu_delay() + 400).await;
