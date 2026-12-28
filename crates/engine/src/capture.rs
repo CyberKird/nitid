@@ -97,25 +97,39 @@ fn subtype_name(g: &GUID) -> String {
 struct Offer {
     label: String,
     ty: IMFMediaType,
+    fps: f64,
     score: i32,
-    /// one of the usual rates: the HD60 S lists ~200 types (every fps from 1 to 60), the menu only shows these
-    common: bool,
 }
+
+/// One of the usual rates: the HD60 S lists ~200 types (every fps from 1 to 60), the menu only shows these
+fn common(fps: f64) -> bool {
+    const RATES: [f64; 17] = [
+        23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0, 72.0, 75.0, 90.0, 100.0, 119.88, 120.0, 144.0, 165.0, 240.0,
+    ];
+    RATES.iter().any(|r| (fps - r).abs() < if *r > 100.0 { 0.2 } else { 0.1 })
+}
+
+/// Auto = 1920x1080 @ ~60, NV12 > YUY2 > anything else. A faster mode has to be picked by hand: frame generation only
+/// works from a 60 Hz signal (the scheduler counts in those ticks).
+fn score(w: i32, h: i32, fps: f64, sub: &GUID) -> i32 {
+    let rate = if fps >= FAST { 400 } else if fps > 59.0 { 500 } else { fps as i32 };
+    let kind = if *sub == MFVideoFormat_NV12 { 30 } else if *sub == MFVideoFormat_YUY2 { 20 } else { 0 };
+    if (w, h) == (1920, 1080) { 1000 + rate + kind } else { rate + kind }
+}
+
+/// Capture rates from here on are more than the 60 Hz frame generation works from
+const FAST: f64 = 61.0;
 
 impl Offer {
     fn new(ty: IMFMediaType) -> windows::core::Result<Offer> {
         let (size, rate, sub) = unsafe { (ty.GetUINT64(&MF_MT_FRAME_SIZE)?, ty.GetUINT64(&MF_MT_FRAME_RATE)?, ty.GetGUID(&MF_MT_SUBTYPE)?) };
         let (w, h) = ((size >> 32) as i32, size as u32 as i32);
         let fps = (rate >> 32) as f64 / (rate as u32).max(1) as f64;
-        // Auto = 1920x1080 @ ~60, NV12 > YUY2 > anything else
-        let score = if w == 1920 && h == 1080 { 1000 } else { 0 }
-            + if fps > 59.0 { 500 } else { fps as i32 }
-            + if sub == MFVideoFormat_NV12 { 30 } else if sub == MFVideoFormat_YUY2 { 20 } else { 0 };
         Ok(Offer {
             label: format!("{w}x{h}  {} fps  {}", short(fps), subtype_name(&sub)),
             ty,
-            score,
-            common: [23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0].iter().any(|r| (fps - r).abs() < 0.1),
+            fps,
+            score: score(w, h, fps, &sub),
         })
     }
 }
@@ -180,6 +194,8 @@ pub struct Capture {
     clock: ArrivalClock,
     sec: Second,
     size: (i32, i32),
+    /// the picked format has more frames a second than frame generation can work from
+    fast: bool,
     note: String,
     /// openings of the card in a row that did not become steady video
     tries: u32,
@@ -254,6 +270,7 @@ impl Capture {
             clock: ArrivalClock::new(),
             sec: Second::default(),
             size: (0, 0),
+            fast: false,
             note: String::new(),
             tries: 0,
         }
@@ -418,7 +435,7 @@ impl Capture {
             return Err(problem("The capture card reports no video formats\nUnplug it and plug it back in.", "GetNativeMediaType returned nothing.").into());
         }
         let mut formats: Vec<Fmt> = Vec::new();
-        for o in all.iter().filter(|o| o.common) {
+        for o in all.iter().filter(|o| common(o.fps)) {
             if formats.iter().all(|f| f.key != o.label) {
                 formats.push(Fmt { key: o.label.clone(), label: o.label.clone() });
             }
@@ -426,6 +443,7 @@ impl Capture {
         self.sh.set_formats(formats);
         let picked = all.iter().find(|o| o.label == cfg.video_format);
         let pick = picked.unwrap_or_else(|| all.iter().rev().max_by_key(|o| o.score).unwrap()); // rev: the first of equals
+        self.fast = pick.fps >= FAST;
         self.note = format!(
             "capture {} ({}, {} formats offered)   video processing {}   camera plugins {}   swap chain {}",
             pick.label, if picked.is_some() { "picked in settings" } else { "Auto" }, all.len(),
@@ -471,7 +489,7 @@ impl Capture {
         let cfg = self.sh.settings();
         let len = f.pitch * f.h as usize;
         let cur = unsafe { std::slice::from_raw_parts(f.data, if f.yuy2 { len } else { len * 3 / 2 }) };
-        let want = (cfg.auto || cfg.frame_gen || cfg.fg_test) && (f.w, f.h) == (1920, 1080);
+        let want = (cfg.auto || cfg.frame_gen || cfg.fg_test) && (f.w, f.h) == (1920, 1080) && !self.fast;
         if want && self.live.is_none() && !self.fg_failed {
             self.start_model();
         }
@@ -558,6 +576,7 @@ impl Capture {
         let sh = self.sh.clone();
         let cfg = sh.settings();
         let full = self.size == (1920, 1080);
+        let needs = if full { "a 60 Hz signal" } else { "1920x1080" };
         let mut fg = String::new();
         if let Some(sch) = self.live.as_mut().filter(|_| self.fg_on) {
             let s = sch.take_stats();
@@ -592,7 +611,8 @@ impl Capture {
         } else if cfg.auto && !full {
             fg = "\nAuto: direct, not 1080p".into();
         } else if cfg.frame_gen || cfg.fg_test {
-            fg = format!("\nframe gen: {}", if self.fg_failed { &self.fg_note } else if full { "starting" } else { "needs 1920x1080" });
+            let what = if self.fg_failed { self.fg_note.clone() } else if full && !self.fast { "starting".into() } else { format!("needs {needs}") };
+            fg = format!("\nframe gen: {what}");
         }
         if lat_log::on() {
             let how = if self.pace.composed() { "composed" } else { "direct" };
@@ -641,6 +661,17 @@ mod tests {
 
     #[test]
     fn problems() {
+    #[test]
+    fn formats() {
+        assert!([59.94, 60.0, 119.88, 120.0, 143.86, 144.0, 240.0].iter().all(|f| common(*f)));
+        assert!(!common(57.0) && !common(13.0));
+        let s = |fps, sub: &GUID| score(1920, 1080, fps, sub);
+        let (nv12, yuy2) = (&MFVideoFormat_NV12, &MFVideoFormat_YUY2);
+        assert!(s(59.94, yuy2) > s(120.0, nv12), "Auto stays on 60, where frame generation works");
+        assert!(s(120.0, yuy2) > s(50.0, nv12));
+        assert!(s(60.0, nv12) > s(60.0, yuy2) && s(24.0, yuy2) > score(3840, 2160, 60.0, nv12));
+    }
+
         let e: anyhow::Error = windows::core::Error::from_hresult(windows::core::HRESULT(0x80070005u32 as i32)).into();
         let p = CaptureProblem::from(e);
         assert!(p.message.starts_with("Windows is blocking") && p.detail.starts_with("0x80070005"));
