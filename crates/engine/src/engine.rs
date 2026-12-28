@@ -2,17 +2,18 @@
 //! mouse, settings pushed to the renderer, the text over the picture, the audio bridge's timing, and the shutdown order.
 
 use crate::audio::{self, AudioBridge};
+use crate::card_audio::CardAudio;
 use crate::fg::live::DUMP;
 use crate::fg::presenter::FgPresenter;
 use crate::mask_editor::{self, MaskEditor};
 use crate::render::Renderer;
 use crate::settings::{LOOK_LUT, SHARPNESS_STEPS, Settings, sharpness_index, valid_rate};
 use crate::util::{AtomicF32, lock, sleep_ms, tick64, wide};
-use crate::{Action, Event, Fmt, capture, clip_grab, display_clock, display_mode, lat_log, looks};
+use crate::{Action, Event, Fmt, capture, clip_grab, display_clock, display_mode, lat_log, looks, watchdog};
 use futures::channel::mpsc::UnboundedSender;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -35,8 +36,6 @@ const T_CURSOR: usize = 1;
 const T_TIP: usize = 2;
 /// The scalers in the order S goes through them: FSR 1 -> AI 2x -> bicubic -> pixel-exact -> bilinear
 const SCALER_ORDER: [i32; 5] = [3, 4, 0, 1, 2];
-/// How long the video must have been arriving before anything touches the card's audio
-const STEADY_MS: i64 = 6000;
 
 pub fn process_setup() {
     unsafe {
@@ -79,16 +78,10 @@ pub struct Shared {
     stats: Mutex<String>,
     pub devices: Mutex<Vec<String>>,
     pub formats: Mutex<Vec<Fmt>>,
-    /// tick64 of the first video frame of this run, and of the first one since the device was opened; 0 until one arrived
-    pub first_frame: AtomicI64,
-    pub steady_since: AtomicI64,
     /// Capture arrival -> Present returned, averaged over the frames that show new content (~0.7 s), -1 = not measured
     /// yet. The audio bridge follows it so the sound waits for the picture. Written by the capture thread only.
     video_delay: AtomicF32,
-    audio: Mutex<Option<AudioBridge>>,
-    audio_note: Mutex<String>,
-    /// raised by every change of the audio settings: older openings give up
-    audio_job: AtomicU64,
+    pub audio: CardAudio<AudioBridge>,
     /// the frame generation present thread, once it exists
     pub presenter: Mutex<Option<Arc<FgPresenter>>>,
     closed: (Mutex<bool>, Condvar),
@@ -108,12 +101,8 @@ impl Shared {
             stats: Mutex::default(),
             devices: Mutex::default(),
             formats: Mutex::default(),
-            first_frame: AtomicI64::new(0),
-            steady_since: AtomicI64::new(0),
             video_delay: AtomicF32::new(-1.0),
-            audio: Mutex::new(None),
-            audio_note: Mutex::new("audio off".into()),
-            audio_job: AtomicU64::new(0),
+            audio: CardAudio::new(),
             presenter: Mutex::new(None),
             closed: (Mutex::new(false), Condvar::new()),
         }
@@ -209,9 +198,9 @@ impl Shared {
     /// Once a second from the capture thread: the bridge follows the video delay; its line for the stats. Never waits: the
     /// bridge is locked while it opens and closes.
     pub fn audio_line(&self, cfg: &Settings) -> String {
-        if let Ok(a) = self.audio.try_lock()
-            && let Some(a) = &*a
-        {
+        let line = |a: Result<&AudioBridge, &str>| -> Result<String, String> {
+            let a = a?;
+            let _ = a.note()?;
             a.set_video_delay(self.audio_target(cfg));
             let (delay, cushion, underruns, db) = a.stats();
             let video = self.video_delay.get();
@@ -221,39 +210,30 @@ impl Shared {
                 (_, off) => format!("video {video:.0} ms {off:+} ms"),
             };
             let under = if underruns > 0 { format!("   underruns {underruns}") } else { String::new() };
-            return format!("audio {db:.0} dB   delay {delay:.0} ms ({sync})   buffer {cushion:.0} ms{under}");
-        }
-        lock(&self.audio_note).clone()
+            Ok(format!("audio {db:.0} dB   delay {delay:.0} ms ({sync})   buffer {cushion:.0} ms{under}"))
+        };
+        self.audio.peek(line).map_or("audio: opening or closing".into(), |r| r.unwrap_or_else(|why| why))
     }
 
-    /// Reopens the audio bridge off the window thread; failure only shows in the stats
-    fn restart_audio(self: &Arc<Self>) {
-        let job = self.audio_job.fetch_add(1, AcqRel) + 1;
-        let sh = self.clone();
-        std::thread::spawn(move || {
-            let current = || sh.running() && sh.audio_job.load(Acquire) == job;
-            // The card's driver serves video and audio from the same device and has blue-screened the PC when both were
-            // started together: open the audio stream only once the video has been arriving steadily for 6 s, never while
-            // the video stream is opening or failing.
-            while sh.settings().audio && current() && !steady(&sh.steady_since) {
-                sleep_ms(200);
+    /// The window can be seen (as far as Windows knows): there and not minimized
+    pub fn visible(&self) -> bool {
+        let h = HWND(self.hwnd.load(Acquire) as _);
+        !h.is_invalid() && unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
+    }
+
+    /// The thread that opens and looks after the audio, a few times a second (card_audio.rs decides when); failure only
+    /// shows in the stats
+    fn run_audio(&self) {
+        while self.running() {
+            let cfg = self.settings();
+            let want = cfg.audio.then(|| (cfg.audio_in.clone(), cfg.audio_out.clone()));
+            self.audio.step(want, tick64(), |(input, output)| AudioBridge::new(input, output, self.audio_target(&cfg).max(0.0)));
+            // listing the devices also touches the capture card's audio endpoint: only once the video is steady
+            if audio::names().is_none() && self.audio.while_steady(audio::read_names).is_some() {
+                self.send(Event::DevicesChanged);
             }
-            let mut bridge = lock(&sh.audio);
-            if !current() {
-                return;
-            }
-            *bridge = None; // closes the old one, see AudioBridge::drop
-            let cfg = sh.settings();
-            let note = if !cfg.audio {
-                "audio off".into()
-            } else {
-                match AudioBridge::new(&cfg.audio_in, &cfg.audio_out, sh.audio_target(&cfg).max(0.0)) {
-                    Ok(b) => bridge.insert(b).label.clone(),
-                    Err(e) => format!("audio: {e:#}"),
-                }
-            };
-            *lock(&sh.audio_note) = note;
-        });
+            sleep_ms(200);
+        }
     }
 
     /// --enginetest: (status, stats) as they would be drawn
@@ -270,11 +250,6 @@ impl Shared {
     pub fn wait_closed(&self) {
         let _ = self.closed.1.wait_timeout_while(lock(&self.closed.0), Duration::from_secs(10), |done| !*done);
     }
-}
-
-fn steady(since: &AtomicI64) -> bool {
-    let t = since.load(Acquire);
-    t != 0 && tick64() - t > STEADY_MS
 }
 
 /// The key as Windows sends it, with its modifiers, to the shortcut it is
@@ -367,7 +342,6 @@ struct Window {
     cursor_hidden: Cell<bool>,
     double_click: Cell<bool>,
     top_most: Cell<bool>,
-    audio_key: RefCell<Option<(String, String)>>,
     lut: RefCell<String>,
     /// display_mode::match_rate only when what it matches changed (it also looks the monitor up)
     matched: RefCell<Option<(i32, String)>>,
@@ -442,7 +416,6 @@ fn open(sh: &Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) -> anyhow
         cursor_hidden: Cell::new(false),
         double_click: Cell::new(false),
         top_most: Cell::new(cfg.top_most),
-        audio_key: RefCell::new(None),
         lut: RefCell::default(),
         matched: RefCell::new(None),
     }));
@@ -459,24 +432,9 @@ fn open(sh: &Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) -> anyhow
         return Ok(());
     }
     win.capture.set(Some(capture.spawn(move || capture::run(s, r))?));
-    win.restart_audio(&cfg);
-
+    watchdog::start(sh.clone())?;
     let s = sh.clone();
-    std::thread::Builder::new().name("audio names".into()).spawn(move || {
-        // the enumeration also touches the capture card's audio endpoint: not while the video opens (at most 30 s, the
-        // settings window waits for these names)
-        for _ in 0..150 {
-            if !s.running() {
-                return;
-            }
-            if steady(&s.first_frame) {
-                break;
-            }
-            sleep_ms(200);
-        }
-        audio::read_names();
-        s.send(Event::DevicesChanged);
-    })?;
+    std::thread::Builder::new().name("audio".into()).spawn(move || s.run_audio())?;
 
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -718,7 +676,6 @@ impl Window {
         }
         let active = unsafe { GetForegroundWindow() } == self.hwnd;
         self.r.ctl.exclusive.store(cfg.exclusive && cfg.fullscreen && active, Release);
-        self.restart_audio(&cfg);
         if self.top_most.replace(cfg.top_most) != cfg.top_most {
             place(self.hwnd, cfg.top_most);
         }
@@ -730,15 +687,6 @@ impl Window {
         self.update_hud();
         if restart_device {
             self.sh.restart.store(true, Release);
-        }
-    }
-
-    /// Only when the audio settings changed
-    fn restart_audio(&self, cfg: &Settings) {
-        let key = cfg.audio.then(|| (cfg.audio_in.clone(), cfg.audio_out.clone()));
-        if *self.audio_key.borrow() != key {
-            self.audio_key.replace(key);
-            self.sh.restart_audio();
         }
     }
 
@@ -819,9 +767,7 @@ impl Window {
         if !self.sh.running.swap(false, AcqRel) {
             return;
         }
-        self.sh.audio_job.fetch_add(1, AcqRel);
-        *lock(&self.sh.audio) = None;
-        sleep_ms(500);
+        self.sh.audio.shutdown(); // returns 500 ms after the audio is closed
         if let Some(t) = self.capture.take() {
             let until = tick64() + 1500;
             while !t.is_finished() && tick64() < until {

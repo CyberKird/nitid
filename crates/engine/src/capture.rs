@@ -1,5 +1,6 @@
 //! The capture loop (Program.cs, CaptureLoop and RunDevice): ReadSample -> upload -> draw -> present on one thread, no
-//! queue, always the newest frame. A device that fails is reopened every second, with the reason drawn in the picture.
+//! queue, always the newest frame. A device that fails is reopened after a second, then after longer and longer pauses,
+//! with the reason drawn in the picture. The card's audio is always closed before the video is (card_audio.rs).
 
 use crate::Fmt;
 use crate::engine::Shared;
@@ -48,12 +49,23 @@ impl CaptureProblem {
         let code = e.downcast_ref::<windows::core::Error>().map_or(0, |e| e.code().0 as u32);
         let message = match code {
             0x80070005 => "Windows is blocking the capture card\nTurn on Settings > Privacy & security > Camera > Let desktop apps access your camera.",
-            0xC00D3704 | 0xC00D3EA3 | 0x800700AA | 0x80070020 => "The capture card is busy\nClose the other app using it (OBS, Camera, Discord). Nitid retries every second.",
+            0xC00D3704 | 0xC00D3EA3 | 0x800700AA | 0x80070020 => "The capture card is busy\nClose the other app using it (OBS, Camera, Discord). Nitid keeps trying.",
             0xC00D3EA2 | 0x8007048F => "Capture card disconnected\nReconnecting. If this stays, check the USB cable.",
-            _ => "The capture stopped\nNitid retries every second. If this stays, unplug the card and plug it back in.",
+            _ => "The capture stopped\nNitid keeps trying. If this stays, unplug the card and plug it back in.",
         };
         problem(message, if code == 0 { format!("{e:#}") } else { format!("0x{code:08X}: {e:#}") })
     }
+}
+
+/// What the watchdog's stop means: the card is there and open, but sends nothing
+fn no_signal(p: CaptureProblem) -> CaptureProblem {
+    problem("No signal from the capture card\nTurn on the console and check that its HDMI cable goes into the card's HDMI IN. Nitid keeps trying.", format!("No sample for 3 s. {}", p.detail))
+}
+
+/// How long to wait before the next try after so many in a row that opened the card without getting 6 s of steady video.
+/// Each one is a transition of the driver, so a console that stays off must not cause one every few seconds.
+fn pause_after(tries: u32) -> u64 {
+    [1000, 1000, 2000, 4000, 8000, 15000][tries.min(5) as usize]
 }
 
 /// Which of the video devices is a capture card (the saved name is "HD60" for the HD60 S; a Cam Link or any other card
@@ -169,6 +181,8 @@ pub struct Capture {
     sec: Second,
     size: (i32, i32),
     note: String,
+    /// openings of the card in a row that did not become steady video
+    tries: u32,
 }
 
 /// The capture thread
@@ -181,13 +195,14 @@ pub fn run(sh: Arc<Shared>, r: Arc<Renderer>) {
         let black = c.r.lock().black();
         if let Err(e) = black.and_then(|_| c.device()) {
             let p = CaptureProblem::from(e);
+            let p = if watchdog::fired() { no_signal(p) } else { p };
             let formats: Vec<String> = lock(&sh.formats).iter().map(|f| f.label.clone()).collect();
             let all = if formats.is_empty() { String::new() } else { format!("\nDevice formats: {}", formats.join(" | ")) };
             sh.set_status(&p.message, &format!("{}{all}", p.detail), true);
         }
-        sh.steady_since.store(0, Release);
-        if sh.running() && !sh.restart.load(Acquire) {
-            sleep_ms(1000);
+        let until = tick64() + pause_after(c.tries) as i64;
+        while sh.running() && !sh.restart.load(Acquire) && tick64() < until {
+            sleep_ms(50);
         }
     }
     c.end();
@@ -216,6 +231,13 @@ pub fn run_clip(sh: Arc<Shared>, r: Arc<Renderer>, clip: Vec<Vec<u8>>) {
     c.end();
 }
 
+struct AudioFirst<'a>(&'a Shared);
+impl Drop for AudioFirst<'_> {
+    fn drop(&mut self) {
+        self.0.audio.video_down();
+    }
+}
+
 impl Capture {
     fn new(sh: &Arc<Shared>, r: Arc<Renderer>) -> Capture {
         Capture {
@@ -233,6 +255,7 @@ impl Capture {
             sec: Second::default(),
             size: (0, 0),
             note: String::new(),
+            tries: 0,
         }
     }
 
@@ -256,8 +279,10 @@ impl Capture {
 
     /// A sample came at t0, age ms after the driver's timestamp (NaN when the clocks do not agree): when it was captured
     fn arrived(&mut self, t0: f64, age: f64) -> f64 {
-        for since in [&self.sh.first_frame, &self.sh.steady_since] {
-            let _ = since.compare_exchange(0, tick64(), AcqRel, Acquire);
+        let now = tick64();
+        self.sh.audio.flow.frame(now);
+        if self.tries != 0 && self.sh.audio.flow.steady(now) {
+            self.tries = 0;
         }
         if !age.is_nan() {
             self.sec.age_sum += age;
@@ -283,7 +308,10 @@ impl Capture {
 
     fn device(&mut self) -> anyhow::Result<()> {
         let sh = self.sh.clone();
-        sh.restart.store(false, Release);
+        if sh.restart.swap(false, AcqRel) {
+            self.tries = 0; // the user changed something
+        }
+        watchdog::clear();
         let found = devices()?;
         let names: Vec<String> = found.iter().map(|d| d.1.clone()).collect();
         sh.set_devices(names.clone());
@@ -305,6 +333,7 @@ impl Capture {
             }
             .into());
         };
+        self.tries += 1;
         let source: IMFMediaSource = unsafe { found[idx].0.ActivateObject()? };
         drop(found);
         // reopens the device if no sample comes for 3 s. Dropped before `source`, after the reader.
@@ -328,6 +357,8 @@ impl Capture {
             attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
             MFCreateSourceReaderFromMediaSource(source, &attrs)?
         };
+        // dropped first, however this ends: closes the card's audio before the reader lets go of the video
+        let _audio_first = AudioFirst(&sh);
         let (native, w, h) = self.choose_format(&reader, cfg)?;
         let yuy2 = native == MFVideoFormat_YUY2; // read packed YUY2 straight in the shader: no converter MFT, one copy less
         if native != MFVideoFormat_NV12 && !yuy2 {
@@ -345,7 +376,7 @@ impl Capture {
         while sh.running() && !sh.restart.load(Acquire) {
             let (mut flags, mut sample) = (0u32, None);
             unsafe { reader.ReadSample(VIDEO, 0, None, Some(&mut flags), None, Some(&mut sample))? };
-            watchdog::sample();
+            watchdog::sample(sample.is_some());
             if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32 != 0 {
                 return Err(problem("Capture card disconnected\nReconnecting. If this stays, check the USB cable.", format!("ReadSample flags: {flags}")).into());
             }
@@ -501,6 +532,7 @@ impl Capture {
     }
 
     fn start_model(&mut self) {
+        let _busy = watchdog::pause(); // this can take longer than the watchdog's patience on a slow PC
         self.sh.set_status("Starting frame generation\nThis takes a few seconds.", "", false);
         match FrameGen::new(self.r.adapter_index()) {
             Ok(fg) => {
@@ -614,5 +646,6 @@ mod tests {
         assert!(p.message.starts_with("Windows is blocking") && p.detail.starts_with("0x80070005"));
         assert!(CaptureProblem::from(anyhow::anyhow!("x")).message.starts_with("The capture stopped"));
         assert_eq!(CaptureProblem::from(problem("a", "b").into()).detail, "b");
+        assert!((0..20).map(pause_after).is_sorted() && pause_after(1) == 1000 && pause_after(99) == 15000);
     }
 }

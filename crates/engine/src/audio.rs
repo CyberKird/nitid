@@ -3,9 +3,12 @@
 //! application audio.
 //!
 //! The Elgato driver has an audio bug that can blue-screen the PC, so the order here is not free to change: the bridge is
-//! only opened once the video has been arriving steadily (engine.rs), and closing stops the output, then the capture,
-//! waits 200 ms for the driver's in-flight transfers and only then releases the streams.
+//! only opened once the video has been arriving steadily and closed before the video is (card_audio.rs), and closing stops
+//! the output, then the capture, waits 200 ms for the driver's in-flight transfers and only then releases the streams.
+//! The output side has nothing to do with the card: when its device goes away, or Windows gets another default device, only
+//! the output is opened again.
 
+use crate::card_audio::Bridge;
 use crate::delay_line::DelayLine;
 use crate::util::{AtomicF32, Sendable, auto_reset_event, contains_ci, lock, mta, sleep_ms, tick64};
 use anyhow::{Context, bail};
@@ -24,6 +27,8 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 /// NAudio's buffer lengths: 20 ms on the capture side, 30 ms on the output side
 const CAPTURE_MS: i64 = 20;
 const OUTPUT_MS: i64 = 30;
+/// How often the output is looked after
+const TEND_MS: i64 = 1000;
 
 fn name_of(d: &IMMDevice) -> String {
     unsafe {
@@ -48,6 +53,29 @@ fn endpoints(flow: EDataFlow) -> windows::core::Result<Vec<(IMMDevice, String)>>
     }
 }
 
+/// The output to play on ("" = the Windows default): the device, its id and its name. Never touches a capture endpoint.
+fn find_output(name: &str) -> anyhow::Result<(IMMDevice, String, String)> {
+    let (dev, label) = if name.is_empty() {
+        let d = unsafe { enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)? };
+        let n = name_of(&d);
+        (d, n)
+    } else {
+        let mut all = endpoints(eRender)?.into_iter();
+        all.find(|(_, n)| contains_ci(n, name)).with_context(|| format!("No audio output matching '{name}'."))?
+    };
+    let id = id_of(&dev)?;
+    Ok((dev, id, label))
+}
+
+fn id_of(d: &IMMDevice) -> windows::core::Result<String> {
+    unsafe {
+        let p = d.GetId()?;
+        let id = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0.cast()));
+        Ok(id)
+    }
+}
+
 /// The audio device names for the settings window: (inputs, outputs). Read once off the UI thread (the enumeration takes
 /// long and also touches the capture card's audio endpoint) and kept.
 static NAMES: OnceLock<(Vec<String>, Vec<String>)> = OnceLock::new();
@@ -61,7 +89,6 @@ pub fn read_names() {
     let _ = NAMES.set((list(eCapture), list(eRender)));
 }
 
-#[derive(Clone)]
 struct Stream {
     client: IAudioClient,
     event: HANDLE,
@@ -70,20 +97,43 @@ struct Stream {
     timeout: u32,
 }
 
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.event) };
+    }
+}
+
 struct Shared {
     line: Mutex<DelayLine>,
     peak: AtomicF32,
     capturing: AtomicBool,
-    playing: AtomicBool,
+}
+
+/// The output half: a thread that plays the delay line on one device
+struct Output {
+    playing: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    /// opened as the Windows default, and the device it was then
+    default: bool,
+    id: String,
+    label: String,
 }
 
 pub struct AudioBridge {
     sh: Arc<Shared>,
-    pub label: String,
+    /// the card's mix format, as WASAPI gave it: the output takes it too, Windows converts it
+    mix: Vec<u8>,
+    format: Format,
+    in_label: String,
     capture: Option<JoinHandle<()>>,
-    output: Option<JoinHandle<()>>,
-    // kept until the 200 ms after both threads were told to stop are over
-    streams: Option<Sendable<(Stream, Stream)>>,
+    // kept until the 200 ms after its thread was told to stop are over
+    stream: Option<Arc<Sendable<Stream>>>,
+    output: Option<Output>,
+    /// the output of the settings, there or not
+    wanted: String,
+    /// why there is no output
+    note: String,
+    tended: i64,
 }
 
 /// The device's mix format: 32-bit float or 16-bit samples
@@ -125,65 +175,110 @@ unsafe fn open(dev: &IMMDevice, format: Option<*const WAVEFORMATEX>, ms: i64) ->
     }
 }
 
+/// The format's bytes, extension included, so it can be used after the mix format is freed
+unsafe fn format_bytes(f: *const WAVEFORMATEX) -> Vec<u8> {
+    unsafe { std::slice::from_raw_parts(f.cast::<u8>(), size_of::<WAVEFORMATEX>() + f.read_unaligned().cbSize as usize) }.to_vec()
+}
+
+fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new().name(name.into()).spawn(move || {
+        mta();
+        run();
+    })
+}
+
+impl Output {
+    fn open(name: &str, mix: &[u8], format: Format, sh: &Arc<Shared>) -> anyhow::Result<Output> {
+        let (dev, id, label) = find_output(name)?;
+        unsafe {
+            let (stream, own) = open(&dev, Some(mix.as_ptr().cast()), OUTPUT_MS)?;
+            CoTaskMemFree(Some(own.cast()));
+            let service: IAudioRenderClient = stream.client.GetService()?;
+            let playing = Arc::new(AtomicBool::new(true));
+            // WASAPI clients may be used from any thread of the multithreaded apartment
+            let (s, on, job) = (sh.clone(), playing.clone(), Sendable((stream, service)));
+            let thread = spawn("audio output", move || {
+                let (stream, service) = job.into();
+                let _ = output_loop(&s, &on, &stream, &service, format, &mut 0); // ends by itself when the device goes away
+                let _ = stream.client.Stop();
+            })?;
+            Ok(Output { playing, thread: Some(thread), default: name.is_empty(), id, label })
+        }
+    }
+
+    fn ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    /// Windows has another default device now
+    fn elsewhere(&self) -> bool {
+        let now = || unsafe { enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia).and_then(|d| id_of(&d)) };
+        self.default && now().is_ok_and(|id| id != self.id)
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.playing.store(false, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 impl AudioBridge {
     /// name = part of the endpoint's friendly name; "" output = Windows default
     pub fn new(in_name: &str, out_name: &str, video_delay_ms: f64) -> anyhow::Result<Self> {
-        let find = |flow, part: &str| endpoints(flow).map(|l| l.into_iter().find(|(_, n)| contains_ci(n, part)));
-        let (in_dev, in_label) = find(eCapture, in_name)?.with_context(|| format!("No audio input matching '{in_name}'."))?;
-        let (out_dev, out_label) = if out_name.is_empty() {
-            let d = unsafe { enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)? };
-            let n = name_of(&d);
-            (d, n)
-        } else {
-            find(eRender, out_name)?.with_context(|| format!("No audio output matching '{out_name}'."))?
-        };
+        find_output(out_name)?; // nothing to play on: leave the card alone
+        let (in_dev, in_label) = (endpoints(eCapture)?.into_iter())
+            .find(|(_, n)| contains_ci(n, in_name))
+            .with_context(|| format!("No audio input matching '{in_name}'."))?;
         unsafe {
-            let (cap, mix) = open(&in_dev, None, CAPTURE_MS)?;
-            // the output takes the capture's format, Windows converts it
-            let format = read_format(mix);
-            let out = format.as_ref().map_err(|e| anyhow::anyhow!("{e}")).and_then(|_| open(&out_dev, Some(mix), OUTPUT_MS));
+            let (stream, mix) = open(&in_dev, None, CAPTURE_MS)?;
+            let (format, bytes) = (read_format(mix), format_bytes(mix));
             CoTaskMemFree(Some(mix.cast()));
             let format = format?;
-            let (out, out_mix) = out?;
-            CoTaskMemFree(Some(out_mix.cast()));
-
             let mut line = DelayLine::new(format.channels, format.rate);
             line.delay_ms = video_delay_ms.clamp(0.0, 250.0) as f32;
-            let sh = Arc::new(Shared {
-                line: Mutex::new(line),
-                peak: AtomicF32::zero(),
-                capturing: AtomicBool::new(true),
-                playing: AtomicBool::new(true),
-            });
-            let capture_client: IAudioCaptureClient = cap.client.GetService()?;
-            let render_client: IAudioRenderClient = out.client.GetService()?;
-            let spawn = |name: &str, run: Box<dyn FnOnce() + Send>| {
-                std::thread::Builder::new().name(name.into()).spawn(move || {
-                    mta();
-                    run();
-                })
-            };
-            // WASAPI clients may be used from any thread of the multithreaded apartment
-            let (s, job) = (sh.clone(), Sendable((cap.clone(), capture_client)));
-            let capture = spawn("audio capture", Box::new(move || {
+            let sh = Arc::new(Shared { line: Mutex::new(line), peak: AtomicF32::zero(), capturing: AtomicBool::new(true) });
+            let service: IAudioCaptureClient = stream.client.GetService()?;
+            let stream = Arc::new(Sendable(stream));
+            let (s, job) = (sh.clone(), Sendable((stream.clone(), service)));
+            let capture = spawn("audio capture", move || {
                 let (stream, service) = job.into();
-                let _ = capture_loop(&s, &stream, &service, format);
-                let _ = stream.client.Stop();
-            }))?;
-            let (s, job) = (sh.clone(), Sendable((out.clone(), render_client)));
-            let output = spawn("audio output", Box::new(move || {
-                let (stream, service) = job.into();
-                let _ = output_loop(&s, &stream, &service, format, &mut 0);
-                let _ = stream.client.Stop();
-            }))?;
-            Ok(Self {
+                let _ = capture_loop(&s, stream.get(), &service, format);
+                let _ = stream.get().client.Stop();
+            })?;
+            let mut b = Self {
                 sh,
-                label: format!("{in_label} -> {out_label}"),
+                mix: bytes,
+                format,
+                in_label,
                 capture: Some(capture),
-                output: Some(output),
-                streams: Some(Sendable((cap, out))),
-            })
+                stream: Some(stream),
+                output: None,
+                wanted: String::new(),
+                note: String::new(),
+                tended: 0,
+            };
+            b.open_output(out_name);
+            Ok(b)
         }
+    }
+
+    fn open_output(&mut self, name: &str) {
+        self.wanted = name.into();
+        self.output = None; // first: a device in exclusive use by us would refuse the second one
+        lock(&self.sh.line).restart();
+        match Output::open(name, &self.mix, self.format, &self.sh) {
+            Ok(o) => (self.output, self.note) = (Some(o), String::new()),
+            Err(e) => self.note = format!("audio: {e:#}"),
+        }
+    }
+
+    /// Why nothing is heard, or the devices in use
+    pub fn note(&self) -> Result<String, &str> {
+        self.output.as_ref().map(|o| format!("{} -> {}", self.in_label, o.label)).ok_or(&self.note)
     }
 
     /// The measured video delay (ms); DelayLine::follow decides when to move (at most once a second, only over 2 ms)
@@ -212,16 +307,16 @@ pub fn output_test() -> anyhow::Result<String> {
         line: Mutex::new(DelayLine::new(format.channels, format.rate)),
         peak: AtomicF32::zero(),
         capturing: AtomicBool::new(false),
-        playing: AtomicBool::new(true),
     };
+    let playing = AtomicBool::new(true);
     let service: IAudioRenderClient = unsafe { out.client.GetService()? };
     let mut played = 0;
     std::thread::scope(|s| {
         s.spawn(|| {
             sleep_ms(1000);
-            sh.playing.store(false, Ordering::Release);
+            playing.store(false, Ordering::Release);
         });
-        unsafe { output_loop(&sh, &out, &service, format, &mut played) }
+        unsafe { output_loop(&sh, &playing, &out, &service, format, &mut played) }
     })?;
     unsafe { out.client.Stop()? };
     Ok(format!(
@@ -230,27 +325,85 @@ pub fn output_test() -> anyhow::Result<String> {
     ))
 }
 
+impl Bridge for AudioBridge {
+    fn tend(&mut self, output: &str) -> anyhow::Result<()> {
+        if self.capture.as_ref().is_none_or(|t| t.is_finished()) {
+            bail!("the card's sound stopped");
+        }
+        if self.wanted == output && tick64() - self.tended < TEND_MS {
+            return Ok(());
+        }
+        self.tended = tick64();
+        if self.output.as_ref().is_none_or(|o| self.wanted != output || o.ended() || o.elsewhere()) {
+            self.open_output(output);
+        }
+        Ok(())
+    }
+}
+
+/// --audiooutput, second half: the output is lost and changed under a bridge whose card is only a thread, with nothing in
+/// the delay line, so what plays is silence. Returns what happened, or what went wrong.
+pub fn reopen_test() -> anyhow::Result<String> {
+    let dev = find_output("")?.0;
+    let (stream, mix) = unsafe { open(&dev, None, OUTPUT_MS)? };
+    let (format, bytes) = unsafe { (read_format(mix), format_bytes(mix)) };
+    unsafe { CoTaskMemFree(Some(mix.cast())) };
+    drop(stream);
+    let format = format?;
+    let line = Mutex::new(DelayLine::new(format.channels, format.rate));
+    let sh = Arc::new(Shared { line, peak: AtomicF32::zero(), capturing: AtomicBool::new(true) });
+    let s = sh.clone();
+    let capture = spawn("stand-in for the card", move || {
+        while s.capturing.load(Ordering::Acquire) {
+            sleep_ms(10);
+        }
+    })?;
+    let mut b = AudioBridge {
+        sh,
+        mix: bytes,
+        format,
+        in_label: "stand-in".into(),
+        capture: Some(capture),
+        stream: None,
+        output: None,
+        wanted: String::new(),
+        note: String::new(),
+        tended: 0,
+    };
+    let runs = |b: &AudioBridge| b.output.as_ref().is_some_and(|o| !o.ended());
+    b.tend("")?;
+    sleep_ms(200);
+    anyhow::ensure!(runs(&b), "did not open: {:?}", b.note());
+    b.output.as_ref().unwrap().playing.store(false, Ordering::Release); // the thread ends, as when the device goes away
+    sleep_ms(200);
+    anyhow::ensure!(!runs(&b), "the output thread goes on");
+    b.tended = 0;
+    b.tend("")?;
+    sleep_ms(200);
+    anyhow::ensure!(runs(&b), "not reopened after it was lost");
+    b.output.as_mut().unwrap().id = "another default device".into();
+    b.tended = 0;
+    b.tend("")?;
+    anyhow::ensure!(b.output.as_ref().is_some_and(|o| o.id != "another default device"), "does not follow the default device");
+    b.tend("no such output")?;
+    anyhow::ensure!(b.output.is_none() && b.note().is_err(), "a missing output goes unnoticed");
+    b.tend("")?;
+    sleep_ms(200);
+    anyhow::ensure!(runs(&b), "does not come back from a missing output");
+    anyhow::ensure!(b.capture.as_ref().is_some_and(|t| !t.is_finished()), "the card's side was touched");
+    Ok(format!("lost, moved, missing and back, the card's side left alone ({})", b.note().unwrap_or_default()))
+}
+
 impl Drop for AudioBridge {
     fn drop(&mut self) {
-        self.sh.playing.store(false, Ordering::Release);
-        if let Some(t) = self.output.take() {
-            let _ = t.join();
-        }
+        self.output = None;
         self.sh.capturing.store(false, Ordering::Release);
         // give the driver's in-flight audio transfers time to complete before the stream is released
         sleep_ms(200);
         if let Some(t) = self.capture.take() {
             let _ = t.join();
         }
-        if let Some(s) = self.streams.take() {
-            let (cap, out) = s.into();
-            for s in [cap, out] {
-                drop(s.client);
-                unsafe {
-                    let _ = CloseHandle(s.event);
-                }
-            }
-        }
+        self.stream = None;
     }
 }
 
@@ -288,7 +441,9 @@ unsafe fn capture_loop(sh: &Shared, s: &Stream, service: &IAudioCaptureClient, f
 }
 
 /// played: frames given to the device
-unsafe fn output_loop(sh: &Shared, s: &Stream, service: &IAudioRenderClient, fmt: Format, played: &mut u64) -> windows::core::Result<()> {
+unsafe fn output_loop(
+    sh: &Shared, playing: &AtomicBool, s: &Stream, service: &IAudioRenderClient, fmt: Format, played: &mut u64,
+) -> windows::core::Result<()> {
     let mut tmp: Vec<f32> = Vec::new();
     let mut fill = |frames: u32| unsafe {
         let out = service.GetBuffer(frames)?;
@@ -307,9 +462,9 @@ unsafe fn output_loop(sh: &Shared, s: &Stream, service: &IAudioRenderClient, fmt
     unsafe {
         fill(s.frames)?;
         s.client.Start()?;
-        while sh.playing.load(Ordering::Acquire) {
+        while playing.load(Ordering::Acquire) {
             WaitForSingleObject(s.event, s.timeout);
-            if !sh.playing.load(Ordering::Acquire) {
+            if !playing.load(Ordering::Acquire) {
                 break;
             }
             let free = s.frames - s.client.GetCurrentPadding()?;

@@ -7,6 +7,7 @@
 
 mod audio;
 mod capture;
+mod card_audio;
 mod clip_grab;
 mod delay_line;
 mod display_clock;
@@ -135,8 +136,8 @@ impl Engine {
         util::lock(&self.sh.formats).clone()
     }
 
-    /// (inputs, outputs) endpoint names for the settings window (AudioNames.cs); read once in the background, a few seconds
-    /// after the video runs. Empty until audio_endpoints_ready().
+    /// (inputs, outputs) endpoint names for the settings window (AudioNames.cs); read once in the background, after
+    /// 6 s of steady video (reading them touches the card's audio, so never without a picture). Empty until audio_endpoints_ready().
     pub fn audio_endpoints(&self) -> (Vec<String>, Vec<String>) {
         audio::names().unwrap_or_default()
     }

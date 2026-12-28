@@ -9,7 +9,8 @@
 //!   --enginetest <clip.yuv>                  the whole engine on a hidden window, fed from a file (enginetest.rs)
 //!   --idletest                                the idle presenter's repaint on a hidden window
 //!   --audiotest <dir>                         the audio delay line with a virtual clock (audiotest.rs)
-//!   --audiooutput                             a second of silence through the audio output (no capture endpoint)
+//!   --audiooutput                             a second of silence through the audio output (no capture endpoint), then
+//!                                             the output lost and changed
 //!   --latsynth <dir>                          the latency log with a synthetic session (lat_log.rs)
 //!   --overlaytest <out.png> <scale> <center|corner> <text>    the overlay card alone
 //! Output goes to the console; the app itself has none, so redirect it.
@@ -69,6 +70,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         ["--audiotest", dir, ..] => Box::new(move || audiotest::run(Path::new(dir))),
         ["--audiooutput", ..] => Box::new(|| {
             println!("audiooutput: {}", audio::output_test()?);
+            println!("audiooutput: {}", audio::reopen_test()?);
             Ok(0)
         }),
         ["--latsynth", dir, ..] => Box::new(move || Ok(lat_log::self_test(Path::new(dir)))),

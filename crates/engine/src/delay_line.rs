@@ -82,6 +82,12 @@ impl DelayLine {
         true
     }
 
+    /// Another output starts to read: from the target again, whatever piled up while nobody did
+    pub fn restart(&mut self) {
+        self.priming = true;
+        self.avail_ms = -1.0;
+    }
+
     fn target_ms(&self) -> f64 {
         self.cushion_ms + (self.delay_ms as f64 - self.compensation_ms).max(0.0)
     }
