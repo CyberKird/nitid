@@ -10,10 +10,12 @@
 
 use crate::card_audio::Bridge;
 use crate::delay_line::DelayLine;
+use crate::pnp;
+use crate::settings::pick_audio_input;
 use crate::util::{AtomicF32, Sendable, auto_reset_event, contains_ci, lock, mta, sleep_ms, tick64};
 use anyhow::{Context, bail};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -23,6 +25,7 @@ use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FO
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
 use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::core::GUID;
 
 /// NAudio's buffer lengths: 20 ms on the capture side, 30 ms on the output side
 const CAPTURE_MS: i64 = 20;
@@ -76,17 +79,69 @@ fn id_of(d: &IMMDevice) -> windows::core::Result<String> {
     }
 }
 
-/// The audio device names for the settings window: (inputs, outputs). Read once off the UI thread (the enumeration takes
-/// long and also touches the capture card's audio endpoint) and kept.
-static NAMES: OnceLock<(Vec<String>, Vec<String>)> = OnceLock::new();
-
-pub fn names() -> Option<(Vec<String>, Vec<String>)> {
-    NAMES.get().cloned()
+/// The video device in use
+#[derive(Clone, Default)]
+pub struct Card {
+    pub name: String,
+    /// the physical card, to find its sound (pnp.rs)
+    pub container: Option<GUID>,
 }
 
-pub fn read_names() {
-    let list = |flow| endpoints(flow).map(|l| l.into_iter().map(|(_, n)| n).collect()).unwrap_or_default();
-    let _ = NAMES.set((list(eCapture), list(eRender)));
+impl Card {
+    /// Whether an audio input is this card's: the same physical thing or, where Windows does not say, the same name.
+    /// "Digital Audio Interface (Cam Link 4K)" is the usual form, the part in brackets being the device.
+    fn owns(&self, input: &str, container: Option<GUID>) -> bool {
+        if let (Some(a), Some(b)) = (self.container, container) {
+            return a == b;
+        }
+        let device = input.rsplit_once('(').map_or("", |(_, d)| d.trim_end_matches(')').trim());
+        !self.name.is_empty() && (contains_ci(input, &self.name) || device.len() > 3 && contains_ci(&self.name, device))
+    }
+}
+
+/// The audio devices for the settings window
+#[derive(Clone, PartialEq)]
+pub struct Names {
+    inputs: Vec<(String, Option<GUID>)>,
+    pub outputs: Vec<String>,
+}
+
+impl Names {
+    pub fn inputs(&self) -> Vec<String> {
+        self.inputs.iter().map(|i| i.0.clone()).collect()
+    }
+    /// The input that belongs to the card
+    pub fn own(&self, card: &Card) -> Option<usize> {
+        self.inputs.iter().position(|(n, c)| card.owns(n, *c))
+    }
+}
+
+/// Read off the UI thread, because the enumeration takes long and also touches the capture card's audio endpoint, then kept
+/// until the settings window opens again
+static NAMES: Mutex<Option<Names>> = Mutex::new(None);
+
+pub fn names() -> Option<Names> {
+    lock(&NAMES).clone()
+}
+
+fn inputs() -> windows::core::Result<Vec<(IMMDevice, (String, Option<GUID>))>> {
+    let with_container = |(d, n): (IMMDevice, String)| {
+        let c = id_of(&d).ok().and_then(|id| pnp::container_of_endpoint(&id));
+        (d, (n, c))
+    };
+    Ok(endpoints(eCapture)?.into_iter().map(with_container).collect())
+}
+
+/// True when something changed
+pub fn read_names() -> bool {
+    let new = Names {
+        inputs: inputs().unwrap_or_default().into_iter().map(|i| i.1).collect(),
+        outputs: endpoints(eRender).unwrap_or_default().into_iter().map(|(_, n)| n).collect(),
+    };
+    let mut names = lock(&NAMES);
+    let changed = names.as_ref() != Some(&new);
+    *names = Some(new);
+    changed
 }
 
 struct Stream {
@@ -246,12 +301,14 @@ impl Drop for Output {
 }
 
 impl AudioBridge {
-    /// name = part of the endpoint's friendly name; "" output = Windows default
-    pub fn new(in_name: &str, out_name: &str, video_delay_ms: f64, gain: Arc<AtomicF32>) -> anyhow::Result<Self> {
+    /// in_name, out_name: from the settings (settings::pick_audio_input; "" output = Windows default)
+    pub fn new(card: &Card, in_name: &str, out_name: &str, video_delay_ms: f64, gain: Arc<AtomicF32>) -> anyhow::Result<Self> {
         find_output(out_name)?; // nothing to play on: leave the card alone
-        let (in_dev, in_label) = (endpoints(eCapture)?.into_iter())
-            .find(|(_, n)| contains_ci(n, in_name))
-            .with_context(|| format!("No audio input matching '{in_name}'."))?;
+        let (mut devices, list): (Vec<_>, Vec<_>) = inputs()?.into_iter().unzip();
+        let names = Names { inputs: list, outputs: Vec::new() };
+        let mut labels = names.inputs();
+        let at = pick_audio_input(&labels, names.own(card), in_name).context("choose the card's sound under Input (F2)")?;
+        let (in_dev, in_label) = (devices.swap_remove(at), labels.swap_remove(at));
         unsafe {
             let (stream, mix) = open(&in_dev, None, CAPTURE_MS)?;
             let (format, bytes) = (read_format(mix), format_bytes(mix));
@@ -501,6 +558,18 @@ unsafe fn output_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sound_of_the_card() {
+        let (a, b) = (Some(GUID::from_u128(1)), Some(GUID::from_u128(2)));
+        let card = |name: &str, container| Card { name: name.into(), container };
+        let link = card("Cam Link 4K", a);
+        assert!(link.owns("Digital Audio Interface (USB Audio)", a) && !link.owns("Digital Audio Interface (Cam Link 4K)", b));
+        assert!(link.owns("Digital Audio Interface (Cam Link 4K)", None));
+        let hd60 = card("Game Capture HD60 S", None);
+        assert!(hd60.owns("Game Capture HD60 S Audio (Game Capture HD60 S)", None));
+        assert!(!hd60.owns("Microphone (UGREEN Camera)", None) && !hd60.owns("Line In", None) && !Card::default().owns("Line In", None));
+    }
 
     #[test]
     fn volume_fades_and_full_volume_changes_nothing() {

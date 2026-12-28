@@ -15,6 +15,15 @@ pub const LOOK_OFF: i32 = 0;
 pub const LOOK_LUT: i32 = 3;
 pub const DEFAULT_LOOK_AMOUNT: f32 = 0.5;
 pub const PACE_AUTO: i32 = 0;
+/// Settings::audio_in until the user picks one
+pub const DEFAULT_AUDIO_IN: &str = "HD60 S Audio";
+
+/// Which of the audio inputs is played. `own`: the one that belongs to the card in use. The user's choice comes first;
+/// without one, or when that device is gone, the card's own. None = the user has to choose.
+pub fn pick_audio_input(names: &[String], own: Option<usize>, saved: &str) -> Option<usize> {
+    let chosen = names.iter().position(|n| !saved.is_empty() && crate::util::contains_ci(n, saved));
+    if saved == DEFAULT_AUDIO_IN { own.or(chosen) } else { chosen.or(own) }
+}
 
 pub fn sharpness_index(stops: f32) -> usize {
     let mut best = 0;
@@ -112,7 +121,7 @@ impl Default for Settings {
             audio: false,
             audio_sync: true,
             audio_offset_ms: 0,
-            audio_in: "HD60 S Audio".into(),
+            audio_in: DEFAULT_AUDIO_IN.into(),
             audio_out: String::new(),
             volume: 100,
             mute: false,
@@ -218,6 +227,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_input_follows_the_card() {
+        let names = ["Microphone (USB)", "HD60 S Audio (HD60 S)", "Digital Audio Interface (Cam Link 4K)"].map(String::from);
+        let pick = |own, saved| pick_audio_input(&names, own, saved);
+        assert_eq!(pick(Some(2), DEFAULT_AUDIO_IN), Some(2), "nothing chosen: the sound of the card in use");
+        assert_eq!(pick(None, DEFAULT_AUDIO_IN), Some(1));
+        assert_eq!(pick(Some(2), "Microphone (USB)"), Some(0), "the user's choice wins");
+        assert_eq!(pick(Some(2), "Headset"), Some(2));
+        assert_eq!(pick(None, "Headset"), None, "nothing fits: choose");
+        assert_eq!(pick(None, ""), None);
+    }
 
     #[test]
     fn reads_the_csharp_file() {

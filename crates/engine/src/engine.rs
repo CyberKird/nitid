@@ -1,7 +1,7 @@
 //! The video window and everything around it (Program.cs, PreviewForm): a raw Win32 window on its own thread, keys and
 //! mouse, settings pushed to the renderer, the text over the picture, the audio bridge's timing, and the shutdown order.
 
-use crate::audio::{self, AudioBridge};
+use crate::audio::{self, AudioBridge, Card};
 use crate::card_audio::{CardAudio, Key};
 use crate::fg::live::DUMP;
 use crate::fg::presenter::FgPresenter;
@@ -82,6 +82,10 @@ pub struct Shared {
     status: Mutex<Status>,
     stats: Mutex<String>,
     pub devices: Mutex<Vec<String>>,
+    /// the one that is open, or was last
+    pub card: Mutex<Card>,
+    /// the settings window opened: read the audio devices again
+    pub names_wanted: AtomicBool,
     pub formats: Mutex<Vec<Fmt>>,
     /// Capture arrival -> Present returned, averaged over the frames that show new content (~0.7 s), -1 = not measured
     /// yet. The audio bridge follows it so the sound waits for the picture. Written by the capture thread only.
@@ -111,6 +115,8 @@ impl Shared {
             status: Mutex::new(status),
             stats: Mutex::default(),
             devices: Mutex::default(),
+            card: Mutex::default(),
+            names_wanted: AtomicBool::new(true),
             formats: Mutex::default(),
             video_delay: AtomicF32::new(-1.0),
             audio: CardAudio::new(),
@@ -184,6 +190,13 @@ impl Shared {
         }
     }
 
+    pub fn set_card(&self, c: Card) {
+        let old = std::mem::replace(&mut *lock(&self.card), c.clone());
+        if old.name != c.name {
+            self.send(Event::DevicesChanged);
+        }
+    }
+
     pub fn set_formats(&self, l: Vec<Fmt>) {
         if std::mem::replace(&mut *lock(&self.formats), l.clone()) != l {
             self.send(Event::DevicesChanged);
@@ -245,11 +258,17 @@ impl Shared {
     fn run_audio(&self) {
         while self.running() {
             let cfg = self.settings();
-            let open = |(input, output): &Key| AudioBridge::new(input, output, self.audio_target(&cfg).max(0.0), self.gain.clone());
+            let card = lock(&self.card).clone();
+            let open = |(input, output): &Key| AudioBridge::new(&card, input, output, self.audio_target(&cfg).max(0.0), self.gain.clone());
             self.audio.step(audio_key(&cfg), tick64(), open);
             // listing the devices also touches the capture card's audio endpoint: only once the video is steady
-            if audio::names().is_none() && self.audio.while_steady(audio::read_names).is_some() {
-                self.send(Event::DevicesChanged);
+            if self.names_wanted.load(Acquire)
+                && let Some(changed) = self.audio.while_steady(audio::read_names)
+            {
+                self.names_wanted.store(false, Release);
+                if changed {
+                    self.send(Event::DevicesChanged);
+                }
             }
             sleep_ms(200);
         }

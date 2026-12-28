@@ -1,15 +1,16 @@
 //! What the interface needs from the engine, so it can also run on made-up data (--settingspreview, self-test).
 
-use nitid_engine::{Action, Engine, Fmt, Settings};
+use nitid_engine::{Action, AudioDevices, Engine, Fmt, Settings};
 
 pub trait Host {
     fn apply(&self, s: Settings, restart_device: bool, relayout: bool);
     fn run(&self, action: Action);
     fn devices(&self) -> Vec<String>;
     fn formats(&self) -> Vec<Fmt>;
-    /// (inputs, outputs); both empty while they are still being read
-    fn audio_endpoints(&self) -> (Vec<String>, Vec<String>);
-    fn audio_endpoints_ready(&self) -> bool;
+    /// The capture device in use
+    fn card(&self) -> String;
+    fn audio_devices(&self) -> AudioDevices;
+    fn refresh_audio_devices(&self);
     fn lut_files(&self) -> Vec<String>;
     fn window(&self) -> isize;
     fn shutdown(&self);
@@ -28,11 +29,14 @@ impl Host for Engine {
     fn formats(&self) -> Vec<Fmt> {
         Engine::formats(self)
     }
-    fn audio_endpoints(&self) -> (Vec<String>, Vec<String>) {
-        Engine::audio_endpoints(self)
+    fn card(&self) -> String {
+        Engine::card(self)
     }
-    fn audio_endpoints_ready(&self) -> bool {
-        Engine::audio_endpoints_ready(self)
+    fn audio_devices(&self) -> AudioDevices {
+        Engine::audio_devices(self)
+    }
+    fn refresh_audio_devices(&self) {
+        Engine::refresh_audio_devices(self)
     }
     fn lut_files(&self) -> Vec<String> {
         Engine::lut_files(self)
@@ -49,6 +53,10 @@ impl Host for Engine {
 #[derive(Default)]
 pub struct Dummy {
     pub luts: Vec<String>,
+    /// No signal, so the audio devices are not known
+    pub no_picture: bool,
+    /// None of the audio inputs is the card's
+    pub strange_audio: bool,
     pub calls: std::cell::RefCell<Vec<String>>,
 }
 
@@ -67,14 +75,21 @@ impl Host for Dummy {
             .map(|(key, label)| Fmt { key: key.into(), label: label.into() })
             .into()
     }
-    fn audio_endpoints(&self) -> (Vec<String>, Vec<String>) {
-        (
-            vec!["Game Capture HD60 S Audio (Game Capture HD60 S)".into(), "Microphone (USB Audio)".into()],
-            vec!["Digital Output (High Definition Audio Device)".into(), "Speakers (High Definition Audio Device)".into(), "Headphones (USB Audio)".into()],
-        )
+    fn card(&self) -> String {
+        "Game Capture HD60 S".into()
     }
-    fn audio_endpoints_ready(&self) -> bool {
-        true
+    fn audio_devices(&self) -> AudioDevices {
+        if self.no_picture {
+            return AudioDevices::NoPicture;
+        }
+        AudioDevices::Known {
+            inputs: vec!["Game Capture HD60 S Audio (Game Capture HD60 S)".into(), "Microphone (USB Audio)".into()],
+            outputs: vec!["Digital Output (High Definition Audio Device)".into(), "Speakers (High Definition Audio Device)".into(), "Headphones (USB Audio)".into()],
+            own: (!self.strange_audio).then_some(0),
+        }
+    }
+    fn refresh_audio_devices(&self) {
+        self.calls.borrow_mut().push("refresh audio".into());
     }
     fn lut_files(&self) -> Vec<String> {
         self.luts.clone()

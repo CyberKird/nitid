@@ -3,6 +3,7 @@
 //! with the reason drawn in the picture. The card's audio is always closed before the video is (card_audio.rs).
 
 use crate::Fmt;
+use crate::audio::Card;
 use crate::engine::Shared;
 use crate::fg::framegen::FrameGen;
 use crate::fg::live::{self, FgLive};
@@ -12,7 +13,7 @@ use crate::render::{Frame, Renderer};
 use crate::repeat_check::RepeatCheck;
 use crate::settings::{PACE_AUTO, SCALER_NAMES, SHARPNESS_NAMES, Settings, data_dir, sharpness_index, valid_rate};
 use crate::util::{boost_thread, contains_ci, lock, mta, sleep_ms, tick64};
-use crate::{clip_grab, display_clock, display_mode, gpu_info, lat_log, looks, stats_log, watchdog};
+use crate::{clip_grab, display_clock, display_mode, gpu_info, lat_log, looks, pnp, stats_log, watchdog};
 use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering::*};
@@ -66,15 +67,6 @@ fn no_signal(p: CaptureProblem) -> CaptureProblem {
 /// Each one is a transition of the driver, so a console that stays off must not cause one every few seconds.
 fn pause_after(tries: u32) -> u64 {
     [1000, 1000, 2000, 4000, 8000, 15000][tries.min(5) as usize]
-}
-
-/// Which of the video devices is a capture card (the saved name is "HD60" for the HD60 S; a Cam Link or any other card
-/// would never match it). Names are tried in this order; a device with none of these words (a webcam) is never taken.
-fn guess_card(names: &[String]) -> Option<usize> {
-    const WORDS: [&str; 11] = [
-        "cam link", "hd60", "game capture", "live gamer", "capture", "hdmi", "usb3", "usb 3", "video grabber", "avermedia", "magewell",
-    ];
-    WORDS.iter().find_map(|w| names.iter().position(|n| contains_ci(n, w)))
 }
 
 /// "0.##"
@@ -134,7 +126,8 @@ impl Offer {
     }
 }
 
-fn devices() -> anyhow::Result<Vec<(IMFActivate, String)>> {
+/// The video devices, each with its name and symbolic link
+fn devices() -> anyhow::Result<Vec<(IMFActivate, String, String)>> {
     unsafe {
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 1)?;
@@ -147,13 +140,17 @@ fn devices() -> anyhow::Result<Vec<(IMFActivate, String)>> {
         Ok(found
             .into_iter()
             .map(|d| {
-                let (mut p, mut len) = (PWSTR::null(), 0);
-                let name = match d.GetAllocatedString(&MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &mut p, &mut len) {
-                    Ok(()) => p.to_string().unwrap_or_default(),
-                    Err(_) => String::new(),
+                let text = |key: &GUID| {
+                    let (mut p, mut len) = (PWSTR::null(), 0);
+                    let text = match d.GetAllocatedString(key, &mut p, &mut len) {
+                        Ok(()) => p.to_string().unwrap_or_default(),
+                        Err(_) => String::new(),
+                    };
+                    CoTaskMemFree(Some(p.0.cast()));
+                    text
                 };
-                CoTaskMemFree(Some(p.0.cast()));
-                (d, name)
+                let (name, link) = (text(&MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME), text(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK));
+                (d, name, link)
             })
             .collect())
     }
@@ -364,10 +361,13 @@ impl Capture {
         let cfg = sh.settings();
         let mut idx = names.iter().position(|n| contains_ci(n, &cfg.device));
         if idx.is_none() {
-            idx = guess_card(&names);
-            if let Some(i) = idx {
-                // the saved name matches nothing (a new PC, or another card than the HD60 S): take the one that looks like a
-                // capture card, and keep it
+            idx = pnp::guess_card(&names);
+            // the saved name matches nothing: take the one that looks like a capture card. Kept only when Windows does not
+            // know the saved one (a new PC, or another card than the HD60 S), so a card that is unplugged for a while is
+            // not forgotten.
+            if let Some(i) = idx
+                && pnp::find_card(&cfg.device).is_none_or(|d| !contains_ci(&d.name, &cfg.device))
+            {
                 sh.change(|s| s.device = names[i].clone());
             }
         }
@@ -380,6 +380,7 @@ impl Capture {
             .into());
         };
         self.tries += 1;
+        sh.set_card(Card { name: names[idx].clone(), container: pnp::container_of_link(&found[idx].2) });
         let source: IMFMediaSource = unsafe { found[idx].0.ActivateObject()? };
         drop(found);
         // reopens the device if no sample comes for 3 s. Dropped before `source`, after the reader.
@@ -727,11 +728,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cards() {
-        let n = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(guess_card(&n(&["Integrated Webcam", "Cam Link 4K"])), Some(1));
-        assert_eq!(guess_card(&n(&["USB Video", "Game Capture HD60 S", "Cam Link"])), Some(2));
-        assert_eq!(guess_card(&n(&["Integrated Webcam"])), None);
+    fn labels() {
         assert_eq!(short(59.94005994), "59.94");
         assert_eq!(short(60.0), "60");
         assert_eq!(subtype_name(&MFVideoFormat_YUY2), "YUY2");

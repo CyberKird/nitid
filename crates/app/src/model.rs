@@ -3,7 +3,7 @@
 
 use crate::win::Gpu;
 use nitid_engine::settings::*;
-use nitid_engine::{Action, Settings};
+use nitid_engine::{Action, AudioDevices, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
@@ -165,16 +165,20 @@ pub struct Options {
 const SCALERS: [i32; 5] = [3, 4, 0, 1, 2];
 const RATES: [i32; 3] = [60, 90, 120];
 
+/// What a closed dropdown says when nothing in its list is in use
+pub const CHOOSE: &str = "Choose a device";
+
 /// Everything the choices depend on besides the settings
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
     pub devices: Vec<String>,
+    /// the one in use
+    pub card: String,
     /// (key, label)
     pub formats: Vec<(String, String)>,
     /// (device name, what the list shows)
     pub monitors: Vec<(String, Opt)>,
-    /// (inputs, outputs); None: still being read
-    pub audio: Option<(Vec<String>, Vec<String>)>,
+    pub audio: AudioDevices,
     pub luts: Vec<String>,
 }
 
@@ -194,12 +198,20 @@ impl Pick {
             enabled: true,
         };
         let note = |t: &str, d: &str| Options { list: vec![opt(t, d)], sel: Some(0), enabled: false };
+        let not_yet = |a: &AudioDevices| match a {
+            AudioDevices::NoPicture => note("No picture yet", "Available once there is a picture."),
+            _ => note("Reading audio devices...", ""),
+        };
         let plain = |names: &[String]| names.iter().map(|n| opt(n.as_str(), "")).collect::<Vec<_>>();
         match self {
             Pick::Device if w.devices.is_empty() => {
                 Options { enabled: true, ..note("No capture card found", "Plug it into a USB 3 port. The Elgato HD60 S also needs the Elgato driver.") }
             }
-            Pick::Device => Options { list: plain(&w.devices), sel: w.devices.iter().position(|d| has(d, &s.device)), enabled: true },
+            Pick::Device => {
+                // while the saved one is unplugged another may stand in for it
+                let sel = w.devices.iter().position(|d| has(d, &s.device)).or_else(|| w.devices.iter().position(|d| *d == w.card));
+                Options { list: plain(&w.devices), sel, enabled: true }
+            }
             Pick::Format => {
                 let mut list = vec![opt("Auto", "1080p60 NV12 when the card offers it.")];
                 list.extend(w.formats.iter().map(|(_, l)| opt(l.as_str(), "")));
@@ -264,18 +276,20 @@ impl Pick {
                 s.cap_processing.clamp(0, 2) as usize,
             ),
             Pick::AudioIn => match &w.audio {
-                None => note("Reading audio devices...", ""),
-                Some((ins, _)) if ins.is_empty() => note("No audio input found", "Connect the capture card; its audio shows up here."),
-                Some((ins, _)) => Options { list: plain(ins), sel: Some(ins.iter().position(|n| has(n, &s.audio_in)).unwrap_or(0)), enabled: true },
+                AudioDevices::Known { inputs, .. } if inputs.is_empty() => note("No audio input found", "Connect the capture card; its audio shows up here."),
+                AudioDevices::Known { inputs, own, .. } => {
+                    Options { list: plain(inputs), sel: pick_audio_input(inputs, *own, &s.audio_in), enabled: true }
+                }
+                wait => not_yet(wait),
             },
             Pick::AudioOut => match &w.audio {
-                None => note("Reading audio devices...", ""),
-                Some((_, outs)) => {
+                AudioDevices::Known { outputs, .. } => {
                     let mut list = vec![opt("Windows default", "")];
-                    list.extend(plain(outs));
-                    let sel = if s.audio_out.is_empty() { 0 } else { outs.iter().position(|n| has(n, &s.audio_out)).map_or(0, |i| i + 1) };
-                    Options { list, sel: Some(sel), enabled: true }
+                    list.extend(plain(outputs));
+                    let sel = if s.audio_out.is_empty() { Some(0) } else { outputs.iter().position(|n| has(n, &s.audio_out)).map(|i| i + 1) };
+                    Options { list, sel, enabled: true }
                 }
+                wait => not_yet(wait),
             },
         }
     }
@@ -307,8 +321,10 @@ impl Pick {
                 s.auto = false;
             }
             Pick::Pace => s.pace_mode = i as i32,
-            Pick::AudioIn => s.audio_in = w.audio.as_ref()?.0.get(i)?.clone(),
-            Pick::AudioOut => s.audio_out = after_auto(w.audio.as_ref()?.1.iter().collect())?,
+            Pick::AudioIn | Pick::AudioOut => {
+                let AudioDevices::Known { inputs, outputs, .. } = &w.audio else { return None };
+                if self == Pick::AudioIn { s.audio_in = inputs.get(i)?.clone() } else { s.audio_out = after_auto(outputs.iter().collect())? }
+            }
         }
         Some(match self {
             Pick::Device | Pick::Format | Pick::Processing => restart,
@@ -540,7 +556,8 @@ mod tests {
             devices: vec!["OBS Virtual Camera".into(), "Game Capture HD60 S".into()],
             formats: vec![("k1".into(), "1080p".into())],
             monitors: vec![(r"\\.\DISPLAY1".into(), opt("Monitor 1", ""))],
-            audio: Some((vec!["Mic".into(), "HD60 S Audio (x)".into()], vec!["Speakers".into()])),
+            card: "Game Capture HD60 S".into(),
+            audio: AudioDevices::Known { inputs: vec!["Mic".into(), "HD60 S Audio (x)".into()], outputs: vec!["Speakers".into()], own: Some(1) },
             luts: vec!["a.cube".into(), "b.cube".into()],
         }
     }
@@ -597,6 +614,23 @@ mod tests {
         assert!(!Pick::Lut.options(&s, &w).enabled);
         assert!(!Pick::AudioOut.options(&s, &w).enabled);
         assert_eq!(Pick::Device.set(0, &mut s, &w), None);
+        let input = |audio| Pick::AudioIn.options(&Settings::default(), &World { audio, ..w.clone() });
+        assert_eq!(input(AudioDevices::NoPicture).list[0].detail, "Available once there is a picture.");
+        assert!(input(AudioDevices::Reading).list[0].title.starts_with("Reading"));
+    }
+
+    #[test]
+    fn nothing_is_shown_as_chosen_that_is_not() {
+        let mut w = world();
+        let mut s = Settings::default();
+        w.audio = AudioDevices::Known { inputs: vec!["Mic".into(), "Line In".into()], outputs: vec!["Speakers".into()], own: None };
+        assert_eq!(Pick::AudioIn.options(&s, &w).sel, None);
+        s.audio_out = "Headset".into();
+        assert_eq!(Pick::AudioOut.options(&s, &w).sel, None);
+        s.device = "Cam Link".into();
+        assert_eq!(Pick::Device.options(&s, &w).sel, Some(1), "the card that stands in for the saved one");
+        w.card = String::new();
+        assert_eq!(Pick::Device.options(&s, &w).sel, None);
     }
 
     #[test]

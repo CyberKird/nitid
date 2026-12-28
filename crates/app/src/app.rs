@@ -70,11 +70,9 @@ impl Ctl {
     // ---- settings
 
     pub fn world(&self) -> World {
-        let (ins, outs) = self.host.audio_endpoints();
-        // the engine reads the names in the background and sends DevicesChanged when they are ready
-        let ready = self.host.audio_endpoints_ready();
         World {
             devices: self.host.devices(),
+            card: self.host.card(),
             formats: self.host.formats().into_iter().map(|f| (f.key, f.label)).collect(),
             monitors: win::monitors()
                 .into_iter()
@@ -83,7 +81,7 @@ impl Ctl {
                     (m.device, opt(title, if m.primary { "The primary monitor." } else { "" }))
                 })
                 .collect(),
-            audio: ready.then_some((ins, outs)),
+            audio: self.host.audio_devices(),
             luts: self.host.lut_files(),
         }
     }
@@ -218,6 +216,7 @@ impl Ctl {
     /// Shows the window with the current values: a short fade while it rises a few pixels into place
     pub fn reveal_settings(&mut self, cx: &mut Context<Self>) {
         self.close_menu(cx);
+        self.host.refresh_audio_devices();
         self.reveal = Some(cx.spawn(async move |this, cx| {
             let _ = Self::reveal(&this, cx).await;
             let _ = this.update(cx, |c, _| c.reveal = None);

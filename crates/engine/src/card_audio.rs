@@ -35,6 +35,10 @@ impl Flow {
     fn stop(&self) {
         self.since.store(0, Release);
     }
+    /// A frame came within the last second
+    pub fn live(&self, now: i64) -> bool {
+        self.since.load(Acquire) != 0 && now - self.last.load(Acquire) < 1000
+    }
     pub fn steady(&self, now: i64) -> bool {
         let since = self.since.load(Acquire);
         since != 0 && now - since > STEADY_MS && now - self.last.load(Acquire) <= GAP_MS
@@ -191,7 +195,7 @@ mod tests {
         assert!(!f.steady(t));
         let t = frames(&f, t, 1100);
         assert!(f.steady(t));
-        assert!(!f.steady(t + 1000)); // nothing for a second
+        assert!(f.live(t) && !f.live(t + 1000) && !f.steady(t + 1000)); // nothing for a second
         f.stop();
         f.frame(t + 10);
         assert!(!f.steady(t + 10));

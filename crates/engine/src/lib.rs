@@ -21,6 +21,7 @@ pub mod looks;
 mod mask_editor;
 mod pace_auto;
 mod pacer;
+mod pnp;
 mod render;
 mod repeat_check;
 pub mod settings;
@@ -41,6 +42,17 @@ use std::sync::atomic::Ordering::{Acquire, Release};
 pub struct Fmt {
     pub key: String,
     pub label: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum AudioDevices {
+    /// Not read yet, and not before there is a picture
+    #[default]
+    NoPicture,
+    /// Read within seconds
+    Reading,
+    /// own: the input that belongs to the capture card in use
+    Known { inputs: Vec<String>, outputs: Vec<String>, own: Option<usize> },
 }
 
 /// One per keyboard shortcut of the C# app (Program.cs, RunKey). The menu runs its items through these too.
@@ -83,7 +95,7 @@ pub enum Event {
     /// The engine changed a setting (hotkey, double click, card guessed). The app saves it (debounced, 400 ms) and
     /// refreshes its windows. The engine has already applied it to itself: do not call apply for it.
     SettingsChanged(Box<Settings>),
-    /// devices() or formats() changed, or audio_endpoints() became ready
+    /// devices(), card(), formats() or audio_devices() changed
     DevicesChanged,
     /// The video window is gone and audio and capture are stopped: the app quits now
     Closed,
@@ -142,15 +154,24 @@ impl Engine {
         util::lock(&self.sh.formats).clone()
     }
 
-    /// (inputs, outputs) endpoint names for the settings window (AudioNames.cs); read once in the background, after
-    /// 6 s of steady video (reading them touches the card's audio, so never without a picture). Empty until audio_endpoints_ready().
-    pub fn audio_endpoints(&self) -> (Vec<String>, Vec<String>) {
-        audio::names().unwrap_or_default()
+    /// The capture device in use, "" before the first one. Differs from the saved one while that is unplugged.
+    pub fn card(&self) -> String {
+        util::lock(&self.sh.card).name.clone()
     }
 
-    /// Until then the settings window says that the names are being read; Event::DevicesChanged follows
-    pub fn audio_endpoints_ready(&self) -> bool {
-        audio::names().is_some()
+    /// The audio devices for the settings window (AudioNames.cs), read in the background after 6 s of steady video: reading
+    /// them touches the card's audio, so never without a picture. Event::DevicesChanged follows.
+    pub fn audio_devices(&self) -> AudioDevices {
+        match audio::names() {
+            Some(n) => AudioDevices::Known { inputs: n.inputs(), own: n.own(&util::lock(&self.sh.card)), outputs: n.outputs },
+            None if self.sh.audio.flow.live(util::tick64()) => AudioDevices::Reading,
+            None => AudioDevices::NoPicture,
+        }
+    }
+
+    /// Reads them again as soon as the video is steady: something may have been plugged in since
+    pub fn refresh_audio_devices(&self) {
+        self.sh.names_wanted.store(true, Release);
     }
 
     /// .cube file names found in the luts folders, read from disk on every call (Looks.cs)

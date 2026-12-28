@@ -1,4 +1,4 @@
-//! --settingspreview <out.png> [scale] [advanced] [menu] [disabled] [hover=N press=N focus=N] [height=N]: draws only
+//! --settingspreview <out.png> [scale] [advanced] [menu] [disabled] [nopicture] [choose] [hover=N press=N focus=N] [height=N]: draws only
 //! the settings window (or the menus and lists) with made-up data, far off every screen and without taking focus, saves a picture and exits.
 //! No capture card, no engine, nothing saved to the settings.
 
@@ -26,7 +26,10 @@ pub fn run(args: Vec<String>) -> i32 {
         let none = has("disabled");
         cfg.look_lut = "Nitid-Enhance-Balanced.cube".into();
         let luts = if none { vec![] } else { vec![cfg.look_lut.clone()] };
-        let host = Rc::new(Dummy { luts, ..Default::default() });
+        let host = Rc::new(Dummy { luts, no_picture: has("nopicture"), strange_audio: has("choose"), ..Default::default() });
+        if has("choose") {
+            cfg.audio_in = "Digital Audio Interface".into();
+        }
         let gpu = win::gpu(None);
         let ctl = cx.new(|_| {
             let mut c = Ctl::new(host, cfg, gpu);
@@ -74,7 +77,8 @@ async fn shoot(ctl: &WeakEntity<Ctl>, cx: &mut AsyncApp, args: &[String]) -> any
         }
         let cfg = ctl.update(cx, |c, _| c.cfg.clone())?;
         for p in [Pick::Scaling, Pick::Pace] {
-            let opts = p.options(&cfg, &World::default());
+            let world = ctl.update(cx, |c, _| c.world())?;
+            let opts = p.options(&cfg, &world);
             let content = Content::List { opts, row: 0, from: WeakEntity::new_invalid(), min_w: 300.0 * scale };
             Ctl::popup_for_picture(ctl, cx, content, Some(1), scale).await?;
             settle(cx).await;

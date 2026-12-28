@@ -604,7 +604,7 @@ impl SettingsView {
         let radius = ui.p(3.0);
         let l = &self.lines[i];
         let (on, hot, open) = (l.opts.enabled, l.hot.eased(), self.list_open == Some(i));
-        let name = l.opts.sel.and_then(|s| l.opts.list.get(s)).map_or(String::new(), |o| o.title.clone());
+        let name = l.opts.sel.and_then(|s| l.opts.list.get(s)).map_or(CHOOSE.to_string(), |o| o.title.clone());
         let line = if open { theme::TEXT } else { mix(theme::EDGE, theme::DIM, hot * 0.6) };
         let fill = if on { mix(theme::FIELD, theme::FIELD_HOT, hot) } else { mix(theme::FIELD, theme::BG, 0.6) };
         ui.boxed(b, radius, Some(fill), ui.hair(), line);
