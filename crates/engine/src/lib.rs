@@ -61,6 +61,13 @@ pub enum Event {
     Closed,
 }
 
+/// Command line tools that need no card and no app window (--displayinfo, --gpucheck, --scaletest, --looktest,
+/// --fgtest and the like, Program.cs, Main), and the engine-wide option --gpu <name>. Call it first in main:
+/// Some(exit code) means a tool ran and the process should exit with it.
+pub fn run_tool(_args: &[String]) -> Option<i32> {
+    None
+}
+
 pub struct StartOptions {
     pub settings: Settings,
     /// true when there is no settings.json yet: show the welcome tip
