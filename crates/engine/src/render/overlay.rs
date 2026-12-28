@@ -32,8 +32,8 @@ impl Core {
         let mut o = lock(&ctl.overlay);
         if std::mem::take(&mut o.dirty) {
             self.over.center = o.center;
-            // the pixels stay in the overlay only until they are on the GPU
-            match o.image.take() {
+            // the pixels stay: a new device needs them again
+            match &o.image {
                 None => self.over.card = None,
                 Some(i) => {
                     if self.over.card.as_ref().is_none_or(|c| (c.2, c.3) != (i.w, i.h)) {

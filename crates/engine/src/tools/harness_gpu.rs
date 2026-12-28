@@ -287,7 +287,7 @@ pub fn test_mode(dir: &Path) -> anyhow::Result<i32> {
         );
     }
     // display lock: slots on the monitor's refreshes
-    display_clock::start(r.output());
+    display_clock::start(r.arc().output());
     pacer::wait_until(pacer::now() + 600.0);
     let refresh = display_clock::refresh();
     println!("display clock: ok {}, refresh {refresh:.3} ms ({:.1} Hz)", display_clock::ok(), 1000.0 / refresh);

@@ -12,7 +12,7 @@ use crate::render::{HALF_H, HALF_W};
 use crate::util::auto_reset_event;
 use anyhow::Context;
 use std::mem::ManuallyDrop;
-use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::System::Threading::WaitForSingleObject;
@@ -168,6 +168,16 @@ impl FgShare {
         }
     }
 
+    /// --enginetest: what a driver reset does to the model's device
+    pub fn remove_device(&self) -> anyhow::Result<()> {
+        let mut dev: Option<ID3D12Device5> = None;
+        unsafe {
+            self.queue.GetDevice(&mut dev)?;
+            dev.context("no D3D12 device")?.RemoveDevice();
+        }
+        Ok(())
+    }
+
     /// Before each model run, on the model's queue: wait for the renderer, copy both half frames in. Buffers are promoted
     /// from and decay to COMMON implicitly.
     pub fn before_run(&self) -> windows::core::Result<()> {
@@ -193,8 +203,10 @@ impl Drop for FgShare {
         // let queued GPU work finish before anything goes away
         let done = auto_reset_event();
         unsafe {
-            if self.fence.SetEventOnCompletion(self.link.value, done).is_ok() {
-                WaitForSingleObject(done, 2000);
+            if self.fence.SetEventOnCompletion(self.link.value, done).is_ok() && WaitForSingleObject(done, 1000) != WAIT_OBJECT_0 {
+                // the renderer's device was lost before it signalled: let the model's queue go on, or it never ends
+                let _ = self.fence.Signal(self.link.value);
+                WaitForSingleObject(done, 1000);
             }
             let _ = CloseHandle(done);
         }

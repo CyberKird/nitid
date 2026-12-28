@@ -3,6 +3,9 @@
 //! `Renderer` is what the threads share. The immediate context is used by the capture thread and by the frame generation
 //! present thread, so everything that touches it lives in `Core`, behind `Renderer::lock` (the C# app's Gate). Settings
 //! are written into `Controls` by the window thread at any time and read by the next frame.
+//!
+//! A reset of the graphics driver takes the device away with everything made on it. `Renderer::lost` says so, and the
+//! capture thread, once nothing else draws, makes a new `Core` on the same window (`Renderer::rebuild`).
 
 mod cnn;
 mod denoise;
@@ -15,10 +18,10 @@ mod share;
 mod tests_gpu;
 
 use crate::fg::link::FgLink;
-use crate::util::{AtomicF32, Sendable, lock};
+use crate::util::{AtomicF32, lock};
 use crate::{gpu_info, lat_log, looks, pacer};
 use anyhow::{Context as _, anyhow};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard};
 use windows::Win32::Foundation::*;
@@ -113,16 +116,47 @@ pub struct Controls {
     target: (AtomicI32, AtomicI32),
     /// The picture should be drawn again although no new frame came: its text, its settings or its size changed
     pub redraw: AtomicBool,
+    /// The device is gone, or something failed badly enough to start over
+    lost: AtomicBool,
     /// Number of the last frame drawn directly (latency marker)
     pub marker_seq: AtomicI64,
 }
 
 pub struct Renderer {
     pub ctl: Arc<Controls>,
-    core: Mutex<Core>,
+    /// None only while there is no working device
+    core: Mutex<Option<Core>>,
+    /// what is also used without the lock on core
+    parts: Mutex<Option<Parts>>,
+    hwnd: HWND,
+    waitable: bool,
+    lut: Mutex<Option<PathBuf>>,
+}
+
+#[derive(Clone)]
+struct Parts {
     dev: ID3D11Device,
     sc: IDXGISwapChain1,
     wait: HANDLE,
+}
+
+/// Core, held
+pub struct Held<'a>(MutexGuard<'a, Option<Core>>);
+impl std::ops::Deref for Held<'_> {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        self.0.as_ref().expect("a graphics device")
+    }
+}
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Core {
+        self.0.as_mut().expect("a graphics device")
+    }
+}
+
+/// Errors that mean the device is gone for good
+fn is_gone(code: windows::core::HRESULT) -> bool {
+    [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DRIVER_INTERNAL_ERROR].contains(&code)
 }
 // ID3D11Device and the swap chain's statistics may be used from any thread; the immediate context is only reached through
 // the mutex.
@@ -301,6 +335,157 @@ impl Controls {
 impl Renderer {
     /// waitable: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, see latency.rs
     pub fn new(hwnd: HWND, w: i32, h: i32, waitable: bool) -> anyhow::Result<Renderer> {
+        let (w, h) = (w.max(1), h.max(1));
+        let ctl = Arc::new(Controls {
+            vsync: AtomicBool::new(false),
+            scaler: AtomicI32::new(0),
+            sharpness: AtomicF32::new(1.0),
+            cnn_sharpen: AtomicBool::new(false),
+            chroma_cubic: AtomicBool::new(true),
+            denoise: AtomicBool::new(false),
+            look: AtomicI32::new(0),
+            look_amount: AtomicF32::zero(),
+            exclusive: AtomicBool::new(false),
+            masks: Mutex::default(),
+            mask_edit: Mutex::default(),
+            overlay: Mutex::default(),
+            target: (AtomicI32::new(w), AtomicI32::new(h)),
+            redraw: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
+            marker_seq: AtomicI64::new(0),
+        });
+        let core = Core::new(hwnd, w, h, waitable, ctl.clone())?;
+        let parts = Mutex::new(Some(core.parts()));
+        Ok(Renderer { ctl, core: Mutex::new(Some(core)), parts, hwnd, waitable, lut: Mutex::default() })
+    }
+
+    /// The immediate context is shared by the capture thread and the frame generation present thread: hold this around
+    /// every use. Not while lost().
+    pub fn lock(&self) -> Held<'_> {
+        Held(lock(&self.core))
+    }
+
+    /// None while someone else holds it, or while there is no device
+    pub fn try_lock(&self) -> Option<Held<'_>> {
+        self.core.try_lock().ok().filter(|c| c.is_some()).map(Held)
+    }
+
+    fn parts(&self) -> Option<Parts> {
+        lock(&self.parts).clone()
+    }
+
+    /// The graphics device went away (a driver reset or update, the card unplugged) and rebuild() is needed
+    pub fn lost(&self) -> bool {
+        self.ctl.lost.load(Acquire) || self.parts().is_none_or(|p| unsafe { p.dev.GetDeviceRemovedReason() }.is_err())
+    }
+
+    /// Drawing failed for another reason: start over as if the device were lost
+    pub fn give_up(&self) {
+        self.ctl.lost.store(true, Release);
+    }
+
+    /// Why Windows took the device away, for the log
+    pub fn lost_reason(&self) -> String {
+        match self.parts().map(|p| unsafe { p.dev.GetDeviceRemovedReason() }) {
+            Some(Err(e)) => format!("0x{:08X}", e.code().0),
+            Some(Ok(())) => "drawing failed".into(),
+            None => "no device".into(),
+        }
+    }
+
+    /// A new device and swap chain on the same window, with the settings and the text of the old one. The old one is let go
+    /// first, all of it: a window takes only one swap chain. For the capture thread, once the frame generation (its present
+    /// thread and its model) is gone. An error leaves no device; try again later (the driver may still be starting).
+    pub fn rebuild(&self) -> anyhow::Result<()> {
+        let mut core = lock(&self.core);
+        let old = lock(&self.parts).take();
+        if let Some(c) = core.take() {
+            unsafe {
+                if c.is_fs {
+                    let _ = c.sc.SetFullscreenState(false, None); // a swap chain may not go away in fullscreen
+                }
+                c.ctx.ClearState();
+                c.ctx.Flush(); // the old buffers are let go now, not some time later
+            }
+        }
+        if let Some(p) = old
+            && !p.wait.is_invalid()
+        {
+            let _ = unsafe { CloseHandle(p.wait) };
+        }
+        let (w, h) = (self.ctl.target.0.load(Acquire), self.ctl.target.1.load(Acquire));
+        let new = Core::new(self.hwnd, w, h, self.waitable, self.ctl.clone())?;
+        *lock(&self.parts) = Some(new.parts());
+        *core = Some(new);
+        drop(core);
+        lock(&self.ctl.overlay).dirty = true;
+        self.ctl.lost.store(false, Release);
+        let lut = lock(&self.lut).clone();
+        let _ = self.set_lut(lut.as_deref());
+        Ok(())
+    }
+
+    /// The monitor the window is on (for display_clock); None while DXGI cannot tell
+    pub fn output(self: &Arc<Self>) -> Box<dyn Fn() -> Option<IDXGIOutput> + Send> {
+        let r = Arc::downgrade(self);
+        Box::new(move || unsafe { r.upgrade()?.parts()?.sc.GetContainingOutput().ok() })
+    }
+
+    /// DXGI index of the adapter we render on, for DirectML (it counts adapters in EnumAdapters order)
+    pub fn adapter_index(&self) -> i32 {
+        let find = |p: Parts| -> Result<i32> {
+            unsafe {
+                let luid = p.dev.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()?.AdapterLuid;
+                Ok(gpu_info::list()?.iter().find(|g| g.luid == luid).map_or(0, |g| g.index as i32))
+            }
+        };
+        self.parts().and_then(|p| find(p).ok()).unwrap_or(0)
+    }
+
+    /// Loads a .cube file (None or unreadable = no LUT). Any thread: the texture is made here, swapped in under the lock.
+    pub fn set_lut(&self, path: Option<&Path>) -> anyhow::Result<()> {
+        *lock(&self.lut) = path.map(Path::to_path_buf); // first: a rebuild that runs meanwhile takes it from there
+        let cube = path.map(looks::Cube::load).transpose();
+        let Some(p) = self.parts() else { return Ok(()) };
+        let lut = match &cube {
+            Ok(Some(c)) => Some(look::Lut::new(&p.dev, c)?),
+            _ => None,
+        };
+        if let Some(c) = lock(&self.core).as_mut().filter(|c| c.dev == p.dev) {
+            c.look.lut = lut;
+        }
+        cube.map(|_| ())
+    }
+
+    /// Number DXGI gave the last Present call (matches the frame statistics' PresentCount)
+    pub fn last_present_count(&self) -> u32 {
+        self.parts().and_then(|p| unsafe { p.sc.GetLastPresentCount() }.ok()).unwrap_or(0)
+    }
+
+    /// When the last present was really shown (DXGI frame statistics, QPC ms), if the driver reports it (flip model, not
+    /// occluded)
+    pub fn shown(&self) -> Option<(u32, f64)> {
+        let mut st = DXGI_FRAME_STATISTICS::default();
+        unsafe { self.parts()?.sc.GetFrameStatistics(&mut st).ok()? };
+        (st.SyncQPCTime != 0).then(|| (st.PresentCount, pacer::to_ms(st.SyncQPCTime)))
+    }
+
+    fn wait_handle(&self) -> HANDLE {
+        self.parts().map_or(HANDLE::default(), |p| p.wait)
+    }
+
+    pub fn waitable_on(&self) -> bool {
+        !self.wait_handle().is_invalid()
+    }
+
+    /// Blocks until Windows can take another frame, at most ms. The time waited (0 when the option is off).
+    pub fn wait_frame(&self, ms: u32) -> f64 {
+        latency::wait_frame(self.wait_handle(), ms)
+    }
+}
+
+impl Core {
+    fn new(hwnd: HWND, w: i32, h: i32, waitable: bool, ctl: Arc<Controls>) -> anyhow::Result<Core> {
         unsafe {
             let factory: IDXGIFactory6 = CreateDXGIFactory1()?;
             // the real graphics card (any maker), not a software or virtual adapter (Meta, Parsec): see gpu_info
@@ -315,7 +500,6 @@ impl Renderer {
             dxgi.SetMaximumFrameLatency(1)?;
             let _ = dxgi.SetGPUThreadPriority(7);
 
-            let (w, h) = (w.max(1), h.max(1));
             let (sc, flags) = latency::create_swap_chain(&factory, &dev, hwnd, w, h, waitable)?;
             let (sc2, wait) = latency::init_waitable(&sc, flags);
             factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_PRINT_SCREEN)?;
@@ -336,25 +520,8 @@ impl Renderer {
                 };
                 made(|o| dev.CreateSamplerState(&d, Some(o)))
             };
-            let ctl = Arc::new(Controls {
-                vsync: AtomicBool::new(false),
-                scaler: AtomicI32::new(0),
-                sharpness: AtomicF32::new(1.0),
-                cnn_sharpen: AtomicBool::new(false),
-                chroma_cubic: AtomicBool::new(true),
-                denoise: AtomicBool::new(false),
-                look: AtomicI32::new(0),
-                look_amount: AtomicF32::zero(),
-                exclusive: AtomicBool::new(false),
-                masks: Mutex::default(),
-                mask_edit: Mutex::default(),
-                overlay: Mutex::default(),
-                target: (AtomicI32::new(w), AtomicI32::new(h)),
-                redraw: AtomicBool::new(false),
-                marker_seq: AtomicI64::new(0),
-            });
             let mut core = Core {
-                ctl: ctl.clone(),
+                ctl,
                 vs: vs_shader(&dev, VIDEO_HLSL, "VS")?,
                 ps_nv12: ps_shader(&dev, VIDEO_HLSL, "PS")?,
                 ps_point: ps_shader(&dev, &c0, "PSYp")?,
@@ -386,80 +553,22 @@ impl Renderer {
                 rh: 0,
                 last: Last::Nothing,
                 last_present: 0.0,
-                sc: sc.clone(),
+                sc,
                 sc2,
                 flags,
                 wait,
-                dev: dev.clone(),
+                dev,
                 ctx,
             };
             core.make_rtv()?;
-            Ok(Renderer { ctl, core: Mutex::new(core), dev, sc, wait })
+            Ok(core)
         }
     }
 
-    /// The immediate context is shared by the capture thread and the frame generation present thread: hold this around
-    /// every use
-    pub fn lock(&self) -> MutexGuard<'_, Core> {
-        lock(&self.core)
+    fn parts(&self) -> Parts {
+        Parts { dev: self.dev.clone(), sc: self.sc.clone(), wait: self.wait }
     }
 
-    pub fn try_lock(&self) -> Option<MutexGuard<'_, Core>> {
-        self.core.try_lock().ok()
-    }
-
-    /// The monitor the window is on (for display_clock); None while DXGI cannot tell
-    pub fn output(&self) -> Box<dyn Fn() -> Option<IDXGIOutput> + Send> {
-        let sc = Sendable(self.sc.clone());
-        Box::new(move || unsafe { sc.get().GetContainingOutput().ok() })
-    }
-
-    /// DXGI index of the adapter we render on, for DirectML (it counts adapters in EnumAdapters order)
-    pub fn adapter_index(&self) -> i32 {
-        let find = || -> Result<i32> {
-            unsafe {
-                let luid = self.dev.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()?.AdapterLuid;
-                Ok(gpu_info::list()?.iter().find(|g| g.luid == luid).map_or(0, |g| g.index as i32))
-            }
-        };
-        find().unwrap_or(0)
-    }
-
-    /// Loads a .cube file (None or unreadable = no LUT). Any thread: the texture is made here, swapped in under the lock.
-    pub fn set_lut(&self, path: Option<&Path>) -> anyhow::Result<()> {
-        let cube = path.map(looks::Cube::load).transpose();
-        let lut = match &cube {
-            Ok(Some(c)) => Some(look::Lut::new(&self.dev, c)?),
-            _ => None,
-        };
-        self.lock().look.lut = lut;
-        cube.map(|_| ())
-    }
-
-    /// Number DXGI gave the last Present call (matches the frame statistics' PresentCount)
-    pub fn last_present_count(&self) -> u32 {
-        unsafe { self.sc.GetLastPresentCount().unwrap_or(0) }
-    }
-
-    /// When the last present was really shown (DXGI frame statistics, QPC ms), if the driver reports it (flip model, not
-    /// occluded)
-    pub fn shown(&self) -> Option<(u32, f64)> {
-        let mut st = DXGI_FRAME_STATISTICS::default();
-        unsafe { self.sc.GetFrameStatistics(&mut st).ok()? };
-        (st.SyncQPCTime != 0).then(|| (st.PresentCount, pacer::to_ms(st.SyncQPCTime)))
-    }
-
-    pub fn waitable_on(&self) -> bool {
-        !self.wait.is_invalid()
-    }
-
-    /// Blocks until Windows can take another frame, at most ms. The time waited (0 when the option is off).
-    pub fn wait_frame(&self, ms: u32) -> f64 {
-        latency::wait_frame(self.wait, ms)
-    }
-}
-
-impl Core {
     fn make_rtv(&mut self) -> Result<()> {
         unsafe {
             let bb: ID3D11Texture2D = self.sc.GetBuffer(0)?;
@@ -554,7 +663,14 @@ impl Core {
     fn present(&self) {
         let vsync = self.ctl.vsync.load(Acquire);
         let (sync, flags) = if vsync { (1, DXGI_PRESENT(0)) } else { (0, DXGI_PRESENT_ALLOW_TEARING) };
-        let _ = unsafe { self.sc.Present(sync, flags) };
+        self.presented(unsafe { self.sc.Present(sync, flags) });
+    }
+
+    /// A present is where a lost device shows first
+    fn presented(&self, r: windows::core::HRESULT) {
+        if is_gone(r) {
+            self.ctl.lost.store(true, Release);
+        }
     }
 
     fn clear(&self, t: &Rtv) {
@@ -569,7 +685,7 @@ impl Core {
         self.resize()?;
         self.clear(&self.back());
         self.draw_overlay()?;
-        let _ = unsafe { self.sc.Present(1, DXGI_PRESENT(0)) };
+        self.presented(unsafe { self.sc.Present(1, DXGI_PRESENT(0)) });
         Ok(())
     }
 

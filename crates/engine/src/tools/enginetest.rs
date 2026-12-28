@@ -4,6 +4,7 @@
 //! logs stay untouched.
 
 use super::*;
+use crate::capture::LOSE;
 use crate::engine::{Command, Shared};
 use crate::{looks, mask_editor};
 use crate::pacer;
@@ -119,6 +120,17 @@ pub fn run(clip: &Path) -> anyhow::Result<i32> {
     let (status, stats) = t.sh.texts();
     println!("  {}", stats.replace('\n', "\n  "));
     t.c.check(status.is_empty() && stats.contains("frame gen RIFE 4.22 lite on") && stats.contains("  generated "), "frame generation runs");
+    // the graphics device goes away: the picture and frame generation come back by themselves
+    for (how, what) in [(1, "the renderer's device"), (2, "the model's device")] {
+        let shown = |t: &Test| t.sh.texts().1.contains("  generated ");
+        LOSE.store(how, Release);
+        sleep_ms(1500); // the stats of the second it happened in are out
+        t.wait(20, |_, stats| stats.contains("  generated "));
+        sleep_ms(2500);
+        let (status, stats) = t.sh.texts();
+        let fps: f64 = stats.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        t.c.check(status.is_empty() && shown(&t) && fps > 50.0, format!("back after losing {what} ({fps} fps)"));
+    }
     t.changes(VK_G, "G turns it off, and Auto stays off", |s| !s.frame_gen && !s.auto);
     t.wait(5, |_, stats| !stats.contains("frame gen"));
     t.c.check(!t.sh.texts().1.contains("frame gen"), "back to the direct path");

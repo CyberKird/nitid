@@ -73,7 +73,7 @@ pub struct LiveHost {
     cur: usize,
     dumped: i32,
     event: Sendable<HANDLE>,
-    /// a failed GPU step (device lost, driver reset): the capture loop reopens
+    /// a failed GPU step (device lost, driver reset): the capture loop makes a new device
     pub error: Option<anyhow::Error>,
 }
 
@@ -108,6 +108,11 @@ pub fn start(r: Arc<Renderer>, fg: FrameGen, log: Option<PathBuf>, times: Option
 impl LiveHost {
     fn frame(&self) -> Frame {
         self.sample.expect("a sample")
+    }
+
+    /// --enginetest
+    pub fn remove_device(&self) -> anyhow::Result<()> {
+        self.fg.remove_device()
     }
 
     fn keep<T>(&mut self, r: anyhow::Result<T>) -> Option<T> {

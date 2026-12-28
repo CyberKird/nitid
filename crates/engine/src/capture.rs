@@ -15,7 +15,7 @@ use crate::util::{boost_thread, contains_ci, lock, mta, sleep_ms, tick64};
 use crate::{clip_grab, display_clock, display_mode, gpu_info, lat_log, looks, stats_log, watchdog};
 use std::fmt::Write;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::*;
+use std::sync::atomic::{AtomicI32, Ordering::*};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{GUID, Interface, PWSTR};
@@ -199,7 +199,30 @@ pub struct Capture {
     note: String,
     /// openings of the card in a row that did not become steady video
     tries: u32,
+    mend: Mend,
 }
+
+/// Mends the picture after a graphics driver reset or another failure of the GPU, without touching the card
+struct Mend {
+    /// when the last one was, how many without a quiet minute in between, and when the next may be
+    last: i64,
+    count: u32,
+    next: i64,
+    /// the model failed to start on a new device: again then (0 = no)
+    model_at: i64,
+}
+
+impl Mend {
+    /// The pause after this one: at once the first time, then longer and longer
+    fn begun(&mut self, now: i64) {
+        self.count = if now - self.last > 60_000 { 1 } else { self.count + 1 };
+        self.last = now;
+        self.next = now + (500i64 << self.count.min(5)).min(10_000);
+    }
+}
+
+/// --enginetest, for run_clip: 1 = the renderer's device counts as lost, 2 = the model's device is really removed
+pub static LOSE: AtomicI32 = AtomicI32::new(0);
 
 /// The capture thread
 pub fn run(sh: Arc<Shared>, r: Arc<Renderer>) {
@@ -208,8 +231,10 @@ pub fn run(sh: Arc<Shared>, r: Arc<Renderer>) {
     let _ = unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) };
     let mut c = Capture::new(&sh, r);
     while sh.running() {
-        let black = c.r.lock().black();
-        if let Err(e) = black.and_then(|_| c.device()) {
+        if c.mended() {
+            let _ = c.r.lock().black(); // a device that is lost now is mended at the first frame
+        }
+        if let Err(e) = c.device() {
             let p = CaptureProblem::from(e);
             let p = if watchdog::fired() { no_signal(p) } else { p };
             let formats: Vec<String> = lock(&sh.formats).iter().map(|f| f.label.clone()).collect();
@@ -239,9 +264,12 @@ pub fn run_clip(sh: Arc<Shared>, r: Arc<Renderer>, clip: Vec<Vec<u8>>) {
         }
         let t0 = pacer::now();
         let arrival = c.arrived(t0, t0 - cap);
-        if let Err(e) = c.show(Frame::packed(&clip[i / 2 % clip.len()], 1920, 1080), arrival) {
-            println!("  capture: {e:#}");
+        match (LOSE.swap(0, AcqRel), &c.live) {
+            (1, _) => c.r.give_up(),
+            (2, Some(l)) => println!("  model device removed: {:?}", l.host.remove_device()),
+            _ => {}
         }
+        c.draw(Frame::packed(&clip[i / 2 % clip.len()], 1920, 1080), arrival);
         last = c.took(t0, last);
     }
     c.end();
@@ -273,6 +301,7 @@ impl Capture {
             fast: false,
             note: String::new(),
             tries: 0,
+            mend: Mend { last: i64::MIN / 2, count: 0, next: 0, model_at: 0 },
         }
     }
 
@@ -408,16 +437,14 @@ impl Capture {
                 if let Ok(b2d) = buf.cast::<IMF2DBuffer>() {
                     let mut pitch = 0;
                     b2d.Lock2D(&mut data, &mut pitch)?;
-                    let r = self.show(Frame { data, pitch: pitch as usize, w, h, yuy2 }, arrival);
+                    self.draw(Frame { data, pitch: pitch as usize, w, h, yuy2 }, arrival);
                     let _ = b2d.Unlock2D();
-                    r?;
                 } else {
                     let mut len = 0;
                     buf.Lock(&mut data, None, Some(&mut len))?;
                     let pitch = if yuy2 { len as usize / h as usize } else { len as usize * 2 / (3 * h as usize) };
-                    let r = self.show(Frame { data, pitch, w, h, yuy2 }, arrival);
+                    self.draw(Frame { data, pitch, w, h, yuy2 }, arrival);
                     let _ = buf.Unlock();
-                    r?;
                 }
             }
             last = self.took(t0, last);
@@ -482,6 +509,50 @@ impl Capture {
         self.log_direct(arrival);
     }
 
+    /// Shows a frame. What goes wrong here is the graphics side, never the card: the card stays open, its frames are
+    /// dropped until there is a device again.
+    fn draw(&mut self, f: Frame, arrival: f64) {
+        if self.mended()
+            && let Err(e) = self.show(f, arrival)
+        {
+            let code = if self.r.lost() { String::new() } else { " (not lost)".into() };
+            let why = format!("{e:#}");
+            stats_log::pacing(&format!("graphics error{code}: {}", why.lines().next().unwrap_or("")));
+            self.r.give_up();
+        }
+    }
+
+    /// True when there is a graphics device to draw with; makes a new one when it is lost and it is time to try
+    fn mended(&mut self) -> bool {
+        if !self.r.lost() {
+            return true;
+        }
+        let now = tick64();
+        if now < self.mend.next {
+            return false;
+        }
+        let _busy = watchdog::pause();
+        self.mend.begun(now);
+        let why = self.r.lost_reason();
+        // everything on the old device goes first: the present thread, the model, the shared textures
+        *lock(&self.sh.presenter) = None;
+        self.live = None;
+        self.fg_on = false;
+        let done = self.r.rebuild();
+        let what = match &done {
+            Ok(()) => format!("made again in {} ms", tick64() - now),
+            Err(e) => format!("not back yet: {e:#}"),
+        };
+        stats_log::pacing(&format!("graphics device lost ({why}), {what}"));
+        // a model that keeps failing must not take the picture with it
+        self.fg_failed = self.mend.count > 4;
+        if self.fg_failed {
+            self.fg_note = "frame generation stopped after repeated graphics errors (restart Nitid to try again)".into();
+        }
+        self.mend.model_at = 0;
+        done.is_ok()
+    }
+
     /// Frame generation: scheduler (timing, see there), live (GPU work), presenter (present thread, exact times).
     /// Arrival = when the frame was captured: the driver timestamp (steady capture clock) when it is steadier than the time
     /// ReadSample returned (USB jitter, and late whenever this thread was busy making in-between frames).
@@ -490,7 +561,7 @@ impl Capture {
         let len = f.pitch * f.h as usize;
         let cur = unsafe { std::slice::from_raw_parts(f.data, if f.yuy2 { len } else { len * 3 / 2 }) };
         let want = (cfg.auto || cfg.frame_gen || cfg.fg_test) && (f.w, f.h) == (1920, 1080) && !self.fast;
-        if want && self.live.is_none() && !self.fg_failed {
+        if want && self.live.is_none() && !self.fg_failed && tick64() >= self.mend.model_at {
             self.start_model();
         }
         let Some(sch) = self.live.as_mut().filter(|_| want) else {
@@ -559,6 +630,11 @@ impl Capture {
                 let l = live::start(self.r.clone(), fg, Some(data_dir().join("fg-test.log")), None);
                 *lock(&self.sh.presenter) = Some(l.presenter_arc());
                 self.live = Some(l);
+            }
+            // the driver may still be starting after a reset: a few more tries before giving up
+            Err(e) if tick64() - self.mend.last < 30_000 => {
+                self.mend.model_at = tick64() + 5000;
+                stats_log::pacing(&format!("frame generation not back yet: {e:#}"));
             }
             Err(e) => {
                 self.fg_failed = true;
@@ -659,6 +735,21 @@ mod tests {
         assert_eq!(short(59.94005994), "59.94");
         assert_eq!(short(60.0), "60");
         assert_eq!(subtype_name(&MFVideoFormat_YUY2), "YUY2");
+    }
+
+    #[test]
+    fn mending_backs_off() {
+        let mut m = Mend { last: i64::MIN / 2, count: 0, next: 0, model_at: 0 };
+        let mut waits = Vec::new();
+        let mut now = 1_000_000;
+        for _ in 0..7 {
+            m.begun(now);
+            waits.push(m.next - now);
+            now = m.next;
+        }
+        assert_eq!(waits, [1000, 2000, 4000, 8000, 10_000, 10_000, 10_000]);
+        m.begun(now + 61_000);
+        assert_eq!((m.count, m.next - now), (1, 62_000));
     }
 
     #[test]

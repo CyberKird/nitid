@@ -59,6 +59,10 @@ impl FrameGen {
         &mut self.share.link
     }
 
+    pub fn remove_device(&self) -> anyhow::Result<()> {
+        self.share.remove_device()
+    }
+
     /// Flips which half texture the next real frame goes to (the newest)
     pub fn next(&mut self) -> &mut FgLink {
         self.pair += 1;
