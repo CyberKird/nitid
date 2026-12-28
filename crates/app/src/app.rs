@@ -12,7 +12,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, Entity, Task, TitlebarOptions, WeakEntity, WindowBounds, WindowKind,
     WindowOptions, point, px, size,
 };
-use nitid_engine::{Event, Settings};
+use nitid_engine::{Action, Event, Settings};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -112,7 +112,7 @@ impl Ctl {
 
     pub fn event(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
-            Event::OpenSettings => self.reveal_settings(cx),
+            Event::OpenSettings => self.toggle_settings(cx),
             Event::OpenMenu { x, y } => self.open_menu(x, y, cx),
             Event::SettingsChanged(s) => {
                 self.cfg = *s;
@@ -207,6 +207,12 @@ impl Ctl {
         let (w, h) = SettingsView::fitted(s.hwnd, w, h, scale).unwrap_or((900, 700));
         win::place(s.hwnd, win::Rc { x: at.0, y: at.1, w, h });
         Ok((w, h))
+    }
+
+    /// F2 on the preview: shows the window, or closes it when it is already up
+    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        let up = self.settings.as_ref().is_some_and(|s| win::visible(s.hwnd) && win::bounds(s.hwnd).is_some_and(|b| b.x > -15000 || win::offscreen()));
+        if up { self.hide_settings(cx) } else { self.reveal_settings(cx) }
     }
 
     /// Shows the window with the current values: a short fade while it rises a few pixels into place
@@ -398,6 +404,8 @@ impl Ctl {
     pub fn menu_act(&mut self, act: Act, cx: &mut Context<Self>) {
         self.close_menu(cx);
         match act {
+            // the menu item always shows the window; only F2 toggles it
+            Act::Key(Action::OpenSettings) => self.reveal_settings(cx),
             Act::Key(a) => self.host.run(a),
             Act::Flip(sw) => {
                 let on = !sw.get(&self.cfg);

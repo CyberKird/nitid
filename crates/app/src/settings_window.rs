@@ -478,7 +478,7 @@ impl SettingsView {
     }
 
     pub fn key(&mut self, key: &str, shift: bool, alt: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if key == "escape" || (alt && key == "f4") {
+        if key == "escape" || key == "f2" || (alt && key == "f4") {
             return self.hide(cx);
         }
         if key != "shift" && key != "alt" && key != "control" {
