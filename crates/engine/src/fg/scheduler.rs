@@ -8,11 +8,11 @@
 //! (33.3 - P) is what interpolation needs: B can only be shown after the in-betweens before it. Hold per output rate:
 //!   60 fps: 16.7 ms + L    90 fps: 22.2 ms + L    120 fps: 25.0 ms + L    (pass-through and FG off: 0)
 //! The grid is phase-locked to the real frames (at most 0.25 ms correction per slot, so present spacing stays even).
-//! When in-between frames come late, the rate drops one step (120 -> 90 -> 60) for 10 s; that never changes the saved
-//! setting.
+//! A short hitch costs only the frames it makes late. When the overload lasts (most of half a second, or some in every
+//! second for three seconds), the rate drops one step (120 -> 90 -> 60) for 10 s; that never changes the saved setting.
 //! Auto: the rate starts at 60 and climbs to 90 and 120 while the measured cost fits; each fallback doubles the wait before
-//! the next climb (10, 20, 40 ... 160 s; back to 10 after a minute without one), so a borderline GPU does not flap. Content
-//! that changes every tick for half a second is shown directly; anything slower or uneven (30 fps, 40-58 fps, hitches) goes
+//! the next climb (10, 20, 40 ... 160 s; back to 10 after a minute without one), so a borderline GPU does not flap.
+//! Content that changes every tick for half a second is shown directly; anything slower or uneven (30 fps, 40-58 fps, hitches) goes
 //! on the even grid with time-correct in-between frames, which is the smoothest a VRR screen can show it.
 
 use super::presenter::{FgPresenter, Item};
@@ -46,6 +46,8 @@ pub trait FgHost {
 
 /// Interval of a 30 fps game
 const SOURCE: f64 = 1000.0 / 30.0;
+/// The most lag may grow to, ms
+const LAG_MAX: f64 = 15.0;
 /// Present this long before the refresh, so the compositor always picks it up for that one
 const LEAD: f64 = 2.0;
 
@@ -106,8 +108,8 @@ pub struct FgScheduler<H: FgHost> {
     /// e.g. 120 Hz set by Match refresh, keeps one refresh per frame.)
     pub lock_min2: bool,
     /// Vblank align (monitor at a refresh matched to the capture, display_mode): the grid stays on the real frames (1 real,
-    /// 3 made per 33 ms at 120 fps) and the delay is shifted by up to one slot, once per run, so those slots also sit
-    /// just before a refresh. Locked to the refreshes instead, the slots fell between real frames and all 120 frames a
+    /// 3 made per 33 ms at 120 fps) and the delay is shifted by up to one refresh, once per run, so those slots also
+    /// sit just before a refresh. Locked to the refreshes instead, the slots fell between real frames and all 120 frames a
     /// second were made by the model (gen 120 live): soft and odd-looking. The refresh matches the capture clock, so the
     /// phase holds.
     pub vblank_align: bool,
@@ -148,6 +150,7 @@ pub struct FgScheduler<H: FgHost> {
     lag_target: f64,
     align_shift: f64,
     aligned: bool,
+    aligned_at: f64,
     settle_until: f64,
     pub realigns: i32,
 
@@ -159,6 +162,15 @@ pub struct FgScheduler<H: FgHost> {
     up_cost: Vec<f64>,
     /// the lag the tightest in-between frame of this pair needed
     pair_need: f64,
+    /// upload and model time of this pair, and whether one of its frames was given up as too late
+    pair_work: f64,
+    pair_missed: bool,
+    /// the last 750 ms of pairs: (when, more work than the GPU could do in time)
+    load: VecDeque<(f64, bool)>,
+    /// lag wanted in each of the last three seconds
+    wants: VecDeque<f64>,
+    /// seconds in a row with late frames that more lag cannot cure
+    strained: i32,
     gen_avg: f64,
     late_win: i32,
     cooldown_until: f64,
@@ -258,6 +270,7 @@ impl<H: FgHost> FgScheduler<H> {
             lag_target: 12.0,
             align_shift: 0.0,
             aligned: false,
+            aligned_at: 0.0,
             settle_until: 0.0,
             realigns: 0,
             active: 0,
@@ -265,6 +278,11 @@ impl<H: FgHost> FgScheduler<H> {
             gen_cost: Vec::new(),
             up_cost: Vec::new(),
             pair_need: f64::NAN,
+            pair_work: 0.0,
+            pair_missed: false,
+            load: VecDeque::new(),
+            wants: VecDeque::new(),
+            strained: 0,
             gen_avg: 8.0,
             late_win: 0,
             cooldown_until: 0.0,
@@ -390,6 +408,9 @@ impl<H: FgHost> FgScheduler<H> {
         self.pll = f64::NAN;
         self.real_gaps.clear();
         self.settle_until = pacer::now() + 3000.0;
+        self.load.clear();
+        self.wants.clear();
+        self.strained = 0;
         self.window.clear();
         self.active = if self.auto { 60 } else { 0 }; // Auto climbs from 60 once the cost is known
         if self.auto {
@@ -466,16 +487,18 @@ impl<H: FgHost> FgScheduler<H> {
     }
 
     /// Content that changes every tick (60 fps game, menus) has nothing to generate: show it straight away.
-    /// Manual: 4 new in a row = pass-through, 2 repeats in the last 4 = back. Auto: half a second of new frames in a row (a
-    /// 50 fps game with a repeat every few ticks stays on the even grid), 3 repeats in the last 8 = back.
+    /// Half a second of new frames in a row (a 50 fps game with a repeat every few ticks stays on the even grid), 3 repeats
+    /// in the last 8 = back. Every switch moves the picture's timeline by the whole delay: 4 in a row and 2 repeats in 4,
+    /// as it was without Auto, switched about once a second in a game that moves between 30 and 60 (felt as rubber
+    /// banding).
     fn passes_through(&mut self, changed: bool) -> bool {
         self.recent.push_back(changed);
-        while self.recent.len() > if self.auto { 8 } else { 4 } {
+        while self.recent.len() > 8 {
             self.recent.pop_front();
         }
         self.new_run = if changed { self.new_run + 1 } else { 0 };
         if self.pass_through {
-            if self.recent.iter().filter(|c| !**c).count() < if self.auto { 3 } else { 2 } {
+            if self.recent.iter().filter(|c| !**c).count() < 3 {
                 if changed {
                     self.host.direct();
                 }
@@ -487,7 +510,7 @@ impl<H: FgHost> FgScheduler<H> {
             self.pass_through = false;
             self.frames.clear();
             self.next_slot = f64::NAN;
-        } else if self.new_run >= if self.auto { 30 } else { 4 } {
+        } else if self.new_run >= 30 {
             self.pass_through = true;
             self.frames.clear();
             self.next_slot = f64::NAN;
@@ -507,6 +530,8 @@ impl<H: FgHost> FgScheduler<H> {
         if let Some(last) = self.frames.last() {
             // real frame spacing, for the stats log: 33 ms = steady 30 fps, 50 = one dropped frame on the console, 67+ = more
             let gap = arrival - last.t;
+            let over = self.pair_missed || self.pair_need > LAG_MAX || self.pair_work > gap.min(SOURCE) - 2.0;
+            self.load.push_back((start, over));
             self.counts.gaps[if gap < 25.0 { 0 } else if gap < 42.0 { 1 } else if gap < 58.0 { 2 } else { 3 }] += 1;
             self.real_gaps.push_back(gap);
             if self.real_gaps.len() > 3 {
@@ -521,7 +546,9 @@ impl<H: FgHost> FgScheduler<H> {
         if self.frames.len() > RING {
             self.frames.remove(0);
         }
-        self.up_cost.push(pacer::now() - arrival);
+        let done = pacer::now();
+        self.up_cost.push(done - arrival);
+        (self.pair_work, self.pair_missed) = (done - start, false);
         if !self.pair_need.is_nan() {
             self.need.push(self.pair_need); // one sample per pair: its tightest frame decides the lag
         }
@@ -550,12 +577,15 @@ impl<H: FgHost> FgScheduler<H> {
         if self.vblank_align && display_clock::ok() {
             // how far from a good present moment
             let (d, old) = (display_clock::nearest(target + LEAD) - LEAD - target, self.align_shift);
-            // set once at the start of a run, never glided: with FreeSync the vblanks follow the presents, so following them
-            // chased its own tail (live: the shift slid 1.5 ms a second and wrapped every few seconds, each wrap a jump in
-            // the picture's timeline plus late frames)
-            if !self.aligned || self.next_slot.is_nan() {
-                self.align_shift = (old + d).rem_euclid(p);
-                self.aligned = true;
+            let refresh = display_clock::refresh();
+            // set once, never glided: with FreeSync the vblanks follow the presents, so following them chased its own tail
+            // (live: the shift slid 1.5 ms a second and wrapped every few seconds, each wrap a jump in the picture's
+            // timeline plus late frames). A grid that starts again keeps the shift too (live: 62 new shifts in 4 minutes,
+            // the delay between 33.7 and 41.1 ms), unless the two clocks have had a minute to drift apart.
+            let (now, again) = (pacer::now(), self.next_slot.is_nan());
+            if !self.aligned || again && now - self.aligned_at > 60000.0 && d.abs() > refresh / 4.0 {
+                self.align_shift = (old + d).rem_euclid(refresh.min(p)); // one refresh later is as good a moment
+                (self.aligned, self.aligned_at) = (true, now);
                 self.realigns += 1;
             }
             target += self.align_shift - old;
@@ -685,6 +715,7 @@ impl<H: FgHost> FgScheduler<H> {
             self.counts.late += 1;
             self.late_win += 1;
             self.counts.skipped += 1;
+            self.pair_missed = true;
             self.pres.gap();
             // the estimate only learns from frames that are made: decay it here, or one slow frame (seen live after a
             // restart) stops generation for good ("gen 0, skipped 95" every second)
@@ -701,6 +732,7 @@ impl<H: FgHost> FgScheduler<H> {
             );
         }
         self.gen_cost.push(ready - start);
+        self.pair_work += ready - start;
         self.gen_avg = self.gen_avg * 0.8 + (ready - start) * 0.2;
         self.pair_need = (ready - s + self.lag).max(self.pair_need); // max ignores the NaN of a pair without one yet
         self.counts.generated += 1;
@@ -717,6 +749,7 @@ impl<H: FgHost> FgScheduler<H> {
             return;
         }
         self.counts.skipped += 1;
+        self.pair_missed = true;
         self.pres.gap();
     }
 
@@ -741,10 +774,42 @@ impl<H: FgHost> FgScheduler<H> {
         self.lag += (self.lag_target - self.lag).clamp(down, 0.1);
     }
 
-    /// Once a second: lag from recent costs; rate fallback when in-between frames come late, step back up when they fit
-    /// again
+    /// Two thirds of the pairs of the last three quarters of a second (half a second) were too much work: this is no hitch
+    fn overloaded(&mut self, now: f64) -> bool {
+        while self.load.front().is_some_and(|l| l.0 < now - 750.0) {
+            self.load.pop_front();
+        }
+        let bad = self.load.iter().filter(|l| l.1).count();
+        self.load.len() >= 4 && self.load[0].0 <= now - 600.0 && bad * 3 >= self.load.len() * 2
+    }
+
+    /// One rate lower for a while
+    fn fall_back(&mut self, now: f64, why: String) {
+        let rate = self.active_rate();
+        self.active = if rate == 120 { 90 } else { 60 };
+        // hysteresis: falling back soon after a climb is flapping, and each time it waits twice as long before the next
+        // climb (10 s, 20, 40 ... 160); a cascade (120 -> 90 -> 60 in one spike) counts once
+        if now - self.last_climb < 10000.0 && now - self.last_fallback > 3000.0 {
+            self.quick_falls += 1;
+        }
+        self.backoff = 10000.0 * 2f64.powi((self.quick_falls - 1).clamp(0, 4));
+        self.cooldown_until = now + self.backoff;
+        self.last_fallback = now;
+        self.fallbacks += 1;
+        self.fallback_note = format!("{rate} -> {} ({why})", self.active);
+        self.load.clear();
+        self.wants.clear(); // this is no hitch: the lag follows at once
+        self.strained = 0;
+        self.rebase();
+    }
+
+    /// Every sample: rate fallback when the overload lasts. Once a second: lag from recent costs, fallback when frames keep
+    /// coming late, step back up when they fit again
     fn adapt(&mut self) {
         let now = pacer::now();
+        if self.active_rate() > 60 && self.overloaded(now) {
+            self.fall_back(now, "too much work for half a second".into());
+        }
         if now < self.retune_at {
             return;
         }
@@ -754,32 +819,28 @@ impl<H: FgHost> FgScheduler<H> {
             return;
         }
         if self.need.len() >= 5 {
-            self.lag_target = (p90(&self.need) + 1.0).clamp(4.0, 15.0);
+            // the middle one of three seconds: a hitch of a few frames does not move the delay (in 6866 seconds of
+            // live log the lag alone moved it by more than 3 ms within a second 102 times), a second one in a row does
+            self.wants.push_back((p90(&self.need) + 1.0).clamp(4.0, LAG_MAX));
+            if self.wants.len() > 3 {
+                self.wants.pop_front();
+            }
+            let mut w: Vec<f64> = self.wants.iter().copied().collect();
+            w.sort_by(f64::total_cmp);
+            self.lag_target = if now < self.settle_until || w.len() < 3 { self.wants[w.len() - 1] } else { w[1] };
         }
         let (c, u) = (p90(&self.gen_cost), p90(&self.up_cost));
         let rate = self.active_rate();
         if now - self.last_fallback > 60000.0 {
             self.quick_falls = 0; // a quiet minute: forget earlier fallbacks
         }
-        let at_cap = self.lag_target >= 14.9;
-        // late frames first raise the lag (up to its cap); only late frames at the cap, or a rate that cannot fit, drop the
-        // rate
-        if rate > 60 && ((self.late_win >= 2 && at_cap) || (self.gen_cost.len() >= 5 && !fits(rate, u, c, 0.0))) {
-            self.active = if rate == 120 { 90 } else { 60 };
-            // hysteresis: falling back soon after a climb is flapping, and each time it waits twice as long before the next
-            // climb (10 s, 20, 40 ... 160); a cascade (120 -> 90 -> 60 in one spike) counts once
-            if now - self.last_climb < 10000.0 && now - self.last_fallback > 3000.0 {
-                self.quick_falls += 1;
-            }
-            self.backoff = 10000.0 * 2f64.powi((self.quick_falls - 1).clamp(0, 4));
-            self.cooldown_until = now + self.backoff;
-            self.last_fallback = now;
-            self.fallbacks += 1;
-            self.fallback_note = format!(
-                "{rate} -> {} (late {}, lag cap {}, upload p90 {u:.1} ms, frame p90 {c:.1} ms)",
-                self.active, self.late_win, if at_cap { "hit" } else { "free" }
-            );
-            self.rebase();
+        let at_cap = self.lag_target >= LAG_MAX - 0.1;
+        // late frames first raise the lag (up to its cap); only late frames at the cap, or a rate that cannot fit, count
+        let strained = (self.late_win >= 2 && at_cap) || (self.gen_cost.len() >= 5 && !fits(rate, u, c, 0.0));
+        self.strained = if rate > 60 && strained { self.strained + 1 } else { 0 };
+        if self.strained >= 3 {
+            let lag = if at_cap { "hit" } else { "free" };
+            self.fall_back(now, format!("late {}, lag cap {lag}, upload p90 {u:.1} ms, frame p90 {c:.1} ms", self.late_win));
         } else if rate < self.rate && now > self.cooldown_until && self.gen_cost.len() >= 5 {
             let up = if rate == 60 { 90 } else { 120 };
             if fits(up, u, c, if self.auto { 1.5 } else { 0.0 }) {

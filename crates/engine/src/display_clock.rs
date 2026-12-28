@@ -58,6 +58,11 @@ pub fn nearest(t: f64) -> f64 {
     s.vblank + pacer::round((t - s.vblank) / s.refresh) * s.refresh
 }
 
+/// The scheduler's self-test: a made-up refresh clock (there the vblank thread never runs)
+pub fn simulate(vblank: f64, refresh: f64) {
+    *lock(&STATE) = State { vblank, refresh };
+}
+
 fn run() {
     set_priority(THREAD_PRIORITY_ABOVE_NORMAL);
     let mut out: Option<IDXGIOutput> = None;

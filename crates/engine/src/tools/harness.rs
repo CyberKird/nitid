@@ -4,9 +4,9 @@
 use super::Checks;
 use crate::fg::presenter::{FgPresenter, Screen};
 use crate::fg::scheduler::{FgHost, FgScheduler};
-use crate::pacer;
 use crate::render::RING;
 use crate::util::{Random, lock, pct};
+use crate::{display_clock, pacer};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -100,17 +100,32 @@ struct Scenario {
     auto: bool,
     /// (from s, to s, ms): in-between frames cost this much then
     spike: Option<(f64, f64, f64)>,
+    /// the spike comes back every so many seconds (0 = once)
+    every: f64,
     jitter_ms: f64,
     low_lag: bool,
+    /// monitor matched to the capture (120 Hz), its vblanks wandering by up to 3 ms the way FreeSync moves them
+    matched: bool,
 }
 
 fn scenario(name: &'static str, rate: i32, ticks: impl FnMut(usize) -> i32 + 'static) -> Scenario {
-    Scenario { name, rate, gen_ms: 5.0, ticks: Box::new(ticks), test: false, seconds: 4.0, auto: false, spike: None, jitter_ms: 0.0, low_lag: false }
+    Scenario { name, rate, gen_ms: 5.0, ticks: Box::new(ticks), test: false, seconds: 4.0, auto: false, spike: None, every: 0.0, jitter_ms: 0.0, low_lag: false, matched: false }
 }
 
 pub fn sched(only: Option<&str>) -> i32 {
     let hitches = |i| if i % 7 == 6 { 3 } else { 2 };
     let mut rnd = Random::new(7);
+    // a game between 30 and 60: a second of steady 30, then a run of 4 to 12 frames without a repeat
+    let (mut mix, mut left, mut fast) = (Random::new(11), 30, false);
+    let mixed = move |_| {
+        if left == 0 {
+            fast = !fast;
+            left = if fast { mix.next(4, 13) } else { mix.next(15, 40) };
+        }
+        left -= 1;
+        if fast { 1 } else { 2 }
+    };
+    let hiccup = |name, ms| Scenario { seconds: 21.0, spike: Some((3.0, 3.25, ms)), every: 4.0, ..scenario(name, 120, |_| 2) };
     let list = vec![
         scenario("steady 30 fps, 60 out", 60, |_| 2),
         scenario("steady 30 fps, 90 out", 90, |_| 2),
@@ -129,6 +144,10 @@ pub fn sched(only: Option<&str>) -> i32 {
         Scenario { auto: true, ..scenario("Auto: 60 fps game", 120, |_| 1) },
         Scenario { seconds: 9.0, auto: true, ..scenario("Auto: 45 fps game (1,1,2 ticks)", 120, |i| if i % 3 == 2 { 2 } else { 1 }) },
         Scenario { seconds: 26.0, auto: true, spike: Some((7.0, 10.0, 13.0)), ..scenario("Auto: lateness spike (13 ms per frame from 7 to 10 s)", 120, |_| 2) },
+        Scenario { seconds: 20.0, matched: true, ..scenario("mixed 30 and 60 fps, matched monitor, 120 out", 120, mixed) },
+        hiccup("hiccups: 13 ms per frame for 250 ms every 4 s, 120 out", 13.0),
+        hiccup("hiccups: 30 ms per frame for 250 ms every 4 s, 120 out", 30.0),
+        Scenario { seconds: 9.0, spike: Some((3.0, 9.0, 11.0)), ..scenario("overload that stays (11 ms per frame from 3 s on), 120 out", 120, |_| 2) },
     ];
     let mut c = Checks::default();
     for sc in list {
@@ -160,6 +179,8 @@ fn run(mut sc: Scenario, c: &mut Checks) {
     (sch.rate, sch.test_mode, sch.auto) = (sc.rate, sc.test, sc.auto);
     sch.set_extrapolate(sc.low_lag);
     sch.reset();
+    let (mut lags, mut switches, mut was) = ((f64::INFINITY, 0f64), 0, false);
+    let mut wander = Random::new(5);
     // (seconds, rate, pass-through) at every change
     let mut trace: Vec<(f64, i32, bool)> = Vec::new();
     let mut jr = Random::new(3);
@@ -179,10 +200,20 @@ fn run(mut sc: Scenario, c: &mut Checks) {
         left -= 1;
         sch.host.content = content;
         let at = (cap - t0) / 1000.0;
+        if sc.matched {
+            sch.vblank_align = true;
+            display_clock::simulate(t0 + 2.0 + (wander.next_double() - 0.5) * 6.0, 1000.0 / 120.0);
+        }
         if let Some((from, to, ms)) = sc.spike {
+            let at = if sc.every > 0.0 && at > from { from + (at - from) % sc.every } else { at };
             sch.host.gen_ms = if at >= from && at < to { ms } else { sc.gen_ms };
         }
         sch.on_sample(cap + jr.next_double() * sc.jitter_ms, changed);
+        if at > 1.2 && !sch.pass_through() {
+            lags = (lags.0.min(sch.delay()), lags.1.max(sch.delay()));
+        }
+        switches += (sch.pass_through() != was) as i32;
+        was = sch.pass_through();
         rates.insert(sch.active_rate());
         let now = (sch.active_rate(), sch.pass_through());
         if trace.last().is_none_or(|t| (t.1, t.2) != now) {
@@ -190,6 +221,7 @@ fn run(mut sc: Scenario, c: &mut Checks) {
         }
     }
     pacer::wait_until(pacer::now() + 80.0);
+    display_clock::simulate(f64::NAN, f64::NAN);
     let st = sch.take_stats();
     println!("  holds {}, early real {}, skipped {}, late {}{}", st.holds, st.early_real, st.skipped, st.late, sch.take_hold_note());
     let ps = pres.take_stats();
@@ -203,12 +235,20 @@ fn run(mut sc: Scenario, c: &mut Checks) {
         s.len(), s.iter().filter(|x| x.2).count(), sch.delay(), sch.lag(), seen.join("/")
     );
     println!("  present jitter (interval vs plan) p50 {:.3} p99 {:.3} max {:.3} ms, over 1 ms {}, dropped {}", jit.0, jit.1, jit.2, ps.overdue, ps.dropped);
+    // how much the picture's timeline jumps: content moved on by more or less than the time that passed
+    let moved = |over: f64| {
+        s.windows(2).filter(|w| w[0].0 > t0 + 1200.0 && w[1].1 > w[0].1 && ((w[1].0 - w[0].0) - (w[1].1 - w[0].1)).abs() > over).count()
+    };
+    println!(
+        "  delay {:.1}..{:.1} ms, realigned {} times, direct/generated switches {switches}, timeline jumps over 3 ms {} over 8 ms {}",
+        lags.0, lags.1, sch.realigns, moved(3.0), moved(8.0)
+    );
     if sc.auto {
         let t: Vec<String> = trace.iter().map(|x| format!("{:.1}s {}", x.0, if x.2 { "direct".into() } else { x.1.to_string() })).collect();
         println!("  Auto: \"{}\"   rate trace: {}", sch.auto_note, t.join("  "));
     }
     if sc.name.starts_with("60 fps game") {
-        c.check(sim.directs as f64 > n as f64 * 0.9, format!("pass-through shows every frame directly ({}/{n})", sim.directs));
+        c.check(sim.directs > n - 40, format!("pass-through shows every frame directly after half a second ({}/{n})", sim.directs));
         return;
     }
     if sc.name.starts_with("Auto: 60") {
@@ -266,6 +306,19 @@ fn run(mut sc: Scenario, c: &mut Checks) {
     if sc.name.contains("fallback") {
         c.check(falls >= 1 && rate < 120, format!("dropped to a lower rate ({rate}), saved choice still {}", sch.rate));
         c.check(sch.rate == 120, "user's rate untouched");
+    }
+    if sc.name.starts_with("mixed") {
+        c.check(switches == 0, format!("short runs of 60 fps stay on the grid ({switches} switches)"));
+        c.check(sch.realigns == 1, format!("aligned to the monitor once ({})", sch.realigns));
+        c.check(lags.1 - lags.0 < 3.0, format!("the delay stays put ({:.1}..{:.1} ms)", lags.0, lags.1));
+    }
+    if sc.name.starts_with("hiccups") {
+        c.check(falls == 0 && rate == 120, format!("a hiccup of 250 ms does not lower the rate ({falls} fallbacks)"));
+        c.check(lags.1 - lags.0 < 3.0, format!("nor move the delay ({:.1}..{:.1} ms)", lags.0, lags.1));
+    }
+    if sc.name.starts_with("overload") {
+        let at = trace.iter().find(|x| x.1 < 120).map_or(f64::NAN, |x| x.0);
+        c.check((3.45..4.2).contains(&at), format!("overload that stays lowers the rate within about a second (from 3.0 s, at {at:.1} s)"));
     }
     if sc.name.starts_with("Auto: steady") {
         c.check(rate == 120 && sch.auto_note.contains("steady 30"), "Auto climbs to 120 on a steady 30 fps game");
