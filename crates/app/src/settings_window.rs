@@ -701,7 +701,7 @@ impl SettingsView {
                     ui.text(title, theme::ROW, if enabled { theme::TEXT } else { theme::FAINT }, x, y, text_w, Align::Left);
                     if !key.is_empty() {
                         let tx = x + ui.width(title, theme::ROW) + ui.p(9.0);
-                        ui.text(key, theme::KEY, theme::FAINT, tx, y, f32::MAX, Align::Left);
+                        ui.text(key, theme::KEY, theme::DIM, tx, y, f32::MAX, Align::Left);
                     }
                     ui.para(&hint, theme::HINT, if enabled { theme::DIM } else { theme::FAINT }, x, y + ui.line_h(theme::ROW) + ui.p(2.0));
                     let h = (ui.line_h(theme::ROW) + ui.p(2.0) + most as f32 * ui.line_h(theme::HINT)).max(ctl_h);
