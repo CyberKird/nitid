@@ -128,6 +128,22 @@ impl Default for Settings {
     }
 }
 
+/// A user coming from the old ElgatoPreview name gets that folder moved over once (Ui.cs, AppData)
+fn move_old_folder() {
+    if std::env::var_os("NITID_DATA_DIR").is_some() {
+        return;
+    }
+    let dir = data_dir();
+    let old = dir.with_file_name("ElgatoPreview");
+    let (new, before) = (dir.join("settings.json"), old.join("settings.json"));
+    if !dir.exists() && old.is_dir() {
+        let _ = std::fs::rename(&old, &dir);
+    } else if !new.exists() && before.exists() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::copy(before, new);
+    }
+}
+
 impl Settings {
     fn file() -> PathBuf {
         data_dir().join("settings.json")
@@ -135,6 +151,7 @@ impl Settings {
 
     /// Returns the settings and whether this is the first run (no file yet: the preview shows a welcome tip).
     pub fn load() -> (Self, bool) {
+        move_old_folder();
         match std::fs::read_to_string(Self::file()) {
             Ok(json) => (Self::parse(&json).unwrap_or_default(), false),
             Err(_) => (Self::default(), !Self::file().exists()),
