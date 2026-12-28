@@ -8,7 +8,8 @@
 
 use crate::fg::scheduler::capture_hz;
 use crate::settings::data_dir;
-use crate::util::{append, date_time, from_wide, lock, sleep_ms, wide};
+use crate::stats_log;
+use crate::util::{from_wide, lock, sleep_ms, wide};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{LPARAM, RECT};
@@ -53,7 +54,16 @@ struct State {
     last_cap: f64,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { changed: None, key: None, note: String::new(), logged: None, last_cap: 0.0 });
+/// The wish, the refresh the monitor runs at and the one saved in Windows, and the measured capture rate
+type Look = (String, i32, i32, i32, u64);
+
+/// Two cheap questions to Windows. Going through every mode of the monitor (hundreds) is only for when this changed.
+fn look(device: &str, fps: i32) -> Look {
+    let saved = get(device, ENUM_REGISTRY_SETTINGS).map_or(0, |m| m.dmDisplayFrequency as i32);
+    (device.into(), fps, current_hz(device), saved, capture_hz().to_bits())
+}
+
+static STATE: Mutex<State> = Mutex::new(State { changed: None, key: None, note: String::new(), logged: None, last_cap: 0.0, seen: None });
 static MATCHED: AtomicBool = AtomicBool::new(false);
 
 /// The monitor runs at a refresh matched to the rate: pacing Auto then uses the vblank-aligned grid
@@ -91,9 +101,11 @@ impl State {
         // back every 3 s (each a jump), live
         let ok = self.set(&device, fps);
         MATCHED.store(ok, Ordering::Release);
+    /// what the last full look left behind; the same again needs no new look
+    seen: Option<Look>,
         if self.logged.as_ref() != Some(&self.note) {
             let what = if self.note.is_empty() { "as set in Windows" } else { &self.note };
-            append(&data_dir().join("pacing.log"), &format!("{}  refresh: {what} ({device}|{fps})\r\n", date_time()));
+            stats_log::pacing(&format!("refresh: {what} ({device}|{fps})"));
             self.logged = Some(self.note.clone());
         }
     }
@@ -127,10 +139,15 @@ impl State {
         // (each mode change blanks the screen; a restart used to cost three: back to 144, 120, then 119.88)
         let cap_file = data_dir().join("capture-hz.txt");
         let mut cap = capture_hz();
+        if self.seen.as_ref().is_some_and(|s| *s == look(&device, fps)) {
+            return; // the 3 s check: everything as it was left
+        }
         if cap > 20.0 {
             if (cap - self.last_cap).abs() > 0.005 {
                 let _ = std::fs::write(&cap_file, format!("{cap:.3}"));
                 self.last_cap = cap;
+        // a refused mode is asked for again every 3 s
+        self.seen = (ok || !self.note.starts_with("could not")).then(|| look(&device, fps));
             }
         } else {
             if self.last_cap == 0.0 {

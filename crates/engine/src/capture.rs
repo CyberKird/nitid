@@ -602,14 +602,16 @@ impl Capture {
             if sch.test_mode {
                 let _ = write!(fg, "\n  test mode: {}", sch.score_text());
             }
-            stats_log::write(&format!(
-                "out {}/s at {:.0}  gen {}  held {}  late {}  skipped {}  cuts {}  real gaps 17:{} 33:{} 50:{} 67+:{}  delay {:.1} (lag {:.1} shift {:.1} realign {})  {pace}{}{}",
-                ps.presented, sch.out_fps(), s.generated, s.holds, s.late, s.skipped, s.cuts, s.gaps[0], s.gaps[1], s.gaps[2], s.gaps[3],
-                sch.delay(), sch.lag(), sch.align_shift(), sch.realigns, holds,
-                if lat_log::on() { format!("  {}", lat_log::issue_note()) } else { String::new() }
-            ));
-        } else if cfg.auto && !full {
-            fg = "\nAuto: direct, not 1080p".into();
+            if cfg.stats_log {
+                stats_log::stats(&format!(
+                    "out {}/s at {:.0}  gen {}  held {}  late {}  skipped {}  cuts {}  real gaps 17:{} 33:{} 50:{} 67+:{}  delay {:.1} (lag {:.1} shift {:.1} realign {} falls {})  {pace}{}{}",
+                    ps.presented, sch.out_fps(), s.generated, s.holds, s.late, s.skipped, s.cuts, s.gaps[0], s.gaps[1], s.gaps[2], s.gaps[3],
+                    sch.delay(), sch.lag(), sch.align_shift(), sch.realigns, sch.fallbacks, holds,
+                    if lat_log::on() { format!("  {}", lat_log::issue_note()) } else { String::new() }
+                ));
+            }
+        } else if cfg.auto && (!full || self.fast) {
+            fg = format!("\nAuto: direct, frame generation needs {needs}");
         } else if cfg.frame_gen || cfg.fg_test {
             let what = if self.fg_failed { self.fg_note.clone() } else if full && !self.fast { "starting".into() } else { format!("needs {needs}") };
             fg = format!("\nframe gen: {what}");
@@ -660,8 +662,6 @@ mod tests {
     }
 
     #[test]
-    fn problems() {
-    #[test]
     fn formats() {
         assert!([59.94, 60.0, 119.88, 120.0, 143.86, 144.0, 240.0].iter().all(|f| common(*f)));
         assert!(!common(57.0) && !common(13.0));
@@ -672,6 +672,8 @@ mod tests {
         assert!(s(60.0, nv12) > s(60.0, yuy2) && s(24.0, yuy2) > score(3840, 2160, 60.0, nv12));
     }
 
+    #[test]
+    fn problems() {
         let e: anyhow::Error = windows::core::Error::from_hresult(windows::core::HRESULT(0x80070005u32 as i32)).into();
         let p = CaptureProblem::from(e);
         assert!(p.message.starts_with("Windows is blocking") && p.detail.starts_with("0x80070005"));

@@ -9,7 +9,7 @@ use crate::mask_editor::{self, MaskEditor};
 use crate::render::Renderer;
 use crate::settings::{LOOK_LUT, SHARPNESS_STEPS, Settings, sharpness_index, valid_rate};
 use crate::util::{AtomicF32, lock, sleep_ms, tick64, wide};
-use crate::{Action, Event, Fmt, capture, clip_grab, display_clock, display_mode, lat_log, looks, watchdog};
+use crate::{Action, Event, Fmt, capture, clip_grab, display_clock, display_mode, lat_log, looks, stats_log, watchdog};
 use futures::channel::mpsc::UnboundedSender;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -820,6 +820,7 @@ mod tests {
         assert!(after(Action::ToggleAuto, &g).auto);
         assert_eq!(after(Action::CyclePace, &Settings { pace_mode: 2, ..s.clone() }).pace_mode, 0);
         assert!(changed_by(Action::LosslessScalingWindow, &s).unwrap().1);
+        stats_log::flush();
         assert!(changed_by(Action::Quit, &s).is_none());
     }
 }

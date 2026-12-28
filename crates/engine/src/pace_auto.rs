@@ -4,8 +4,8 @@
 //! fixed refresh and 60 or 120 fps judder, so the grid moves onto whole refreshes (2 per frame at 144 Hz = 72 fps; every
 //! refresh was measured too heavy). The signal is FgPresenter::latency: ~1 ms direct, ~9 ms composed.
 
-use crate::settings::{PACE_AUTO, data_dir};
-use crate::{pacer, util};
+use crate::settings::PACE_AUTO;
+use crate::{pacer, stats_log};
 
 pub const ON: i32 = 1;
 pub const NAMES: [&str; 3] = ["auto", "on", "off"];
@@ -59,7 +59,7 @@ impl PaceAuto {
         self.pending_since = f64::NAN;
         let state = if want { "composed" } else { "direct" };
         let mode = NAMES[mode.clamp(0, 2) as usize];
-        util::append(&data_dir().join("pacing.log"), &format!("{}  {state}, {latency:.1} ms to screen, mode {mode}\r\n", util::date_time()));
+        stats_log::pacing(&format!("{state}, {latency:.1} ms to screen, mode {mode}"));
     }
 
     pub fn note(&self, mode: i32) -> String {

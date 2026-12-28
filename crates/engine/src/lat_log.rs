@@ -252,7 +252,7 @@ impl State {
         let text = self.summary();
         let _ = std::fs::write(self.dir().join("latency-summary.txt"), &text);
         if self.dir.is_none() {
-            stats_log::write(&format!("latency log closed: {}", text.replace('\n', " | ")));
+            stats_log::stats(&format!("latency log closed: {}", text.replace('\n', " | ")));
         }
     }
 

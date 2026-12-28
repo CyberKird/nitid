@@ -83,6 +83,9 @@ pub struct Settings {
     pub top_most: bool,
 }
 
+    /// a line of frame generation stats every second in stats.log. Off for new users; an existing settings.json without
+    /// the key keeps it.
+    pub stats_log: bool,
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -127,6 +130,7 @@ impl Default for Settings {
         }
     }
 }
+            stats_log: false,
 
 /// A user coming from the old ElgatoPreview name gets that folder moved over once (Ui.cs, AppData)
 fn move_old_folder() {
@@ -170,6 +174,9 @@ impl Settings {
         if !(0..=4).contains(&s.scaler) { s.scaler = 3; }
         if !(0..=2).contains(&s.cap_processing) { s.cap_processing = 0; }
         if !(0..LOOK_NAMES.len() as i32).contains(&s.look) { s.look = LOOK_OFF; }
+        if value.get("StatsLog").is_none() {
+            s.stats_log = true;
+        }
         s.look_amount = if s.look_amount.is_finite() { s.look_amount.clamp(0.0, 1.0) } else { DEFAULT_LOOK_AMOUNT };
         Some(s)
     }
@@ -203,7 +210,8 @@ mod tests {
         assert_eq!(s.device, "X");
         assert_eq!(s.output_rate, 90);
         assert_eq!(s.scaler, 3);
-        assert!(!s.auto);
+        assert!(!s.auto && s.stats_log);
+        assert!(!Settings::parse(&serde_json::to_string(&Settings::default()).unwrap()).unwrap().stats_log);
         assert!(serde_json::to_string(&s).unwrap().contains("\"CnnSharpen\":false"));
     }
 }
