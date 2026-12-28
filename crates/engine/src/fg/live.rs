@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
-/// F10 diagnostics, set to 1 by the window thread: the next in-between frames of a few pairs plus their two real frames are
+/// F10 diagnostics (only with --dev), set to 1 by the window thread: the next in-between frames of a few pairs plus their two real frames are
 /// written as raw RGBA 1920x1080 files into the data folder's clips (gen_<n>_<t>.rgba, real_<n>_a/b.rgba). Slow readbacks: a
 /// short hitch while it runs.
 pub static DUMP: AtomicI32 = AtomicI32::new(0);

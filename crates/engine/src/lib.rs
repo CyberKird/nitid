@@ -35,7 +35,7 @@ pub use settings::Settings;
 use engine::{Command, Shared};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Acquire;
+use std::sync::atomic::Ordering::{Acquire, Release};
 /// A capture format offered by the device: key is what Settings::video_format stores.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fmt {
@@ -97,6 +97,8 @@ pub struct StartOptions {
     pub settings: Settings,
     /// true when there is no settings.json yet: show the welcome tip
     pub first_run: bool,
+    /// --dev: F9 and F10 write raw frames to the data folder (133 MB at a time)
+    pub dev: bool,
 }
 
 pub struct Engine {
@@ -108,6 +110,7 @@ impl Engine {
     pub fn start(options: StartOptions) -> anyhow::Result<(Engine, UnboundedReceiver<Event>)> {
         engine::process_setup();
         let (tx, rx) = unbounded();
+        clip_grab::DEV.store(options.dev, Release);
         let sh = Arc::new(Shared::new(options.settings, tx));
         let s = sh.clone();
         std::thread::Builder::new().name("video window".into()).spawn(move || engine::run(s, options.first_run, None))?;

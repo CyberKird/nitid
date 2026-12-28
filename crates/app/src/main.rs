@@ -41,7 +41,7 @@ fn main() {
     move_old_data();
     let (mut settings, first_run) = Settings::load();
     let gpu_wanted = read_args(&args, &mut settings);
-    let (engine, mut events) = match Engine::start(StartOptions { settings: settings.clone(), first_run }) {
+    let (engine, mut events) = match Engine::start(StartOptions { settings: settings.clone(), first_run, dev: args.iter().any(|a| a == "--dev") }) {
         Ok(started) => started,
         Err(e) => {
             win::error_box(&format!("Nitid could not start.\n\n{e:#}"));
@@ -74,7 +74,8 @@ fn main() {
     });
 }
 
-/// --device <name part>, --monitor <n>, --ls (start in the 1080p window), --stats; --gpu <name part> is returned
+/// --device <name part>, --monitor <n>, --ls (start in the 1080p window), --stats; --gpu <name part> is returned.
+/// --dev (F9 and F10 save raw frames) goes to the engine.
 fn read_args(args: &[String], s: &mut Settings) -> Option<String> {
     let mut gpu = None;
     let mut it = args.iter();

@@ -6,7 +6,7 @@
 use super::*;
 use crate::capture::LOSE;
 use crate::engine::{Command, Shared};
-use crate::{looks, mask_editor};
+use crate::{clip_grab, looks, mask_editor};
 use crate::pacer;
 use crate::{Action, Event, Settings};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -140,6 +140,21 @@ pub fn run(clip: &Path) -> anyhow::Result<i32> {
     let (status, stats) = t.sh.texts();
     println!("  {}", stats.replace('\n', "\n  "));
     t.c.check(status.is_empty() && stats.contains("frame gen RIFE 4.22 lite on") && stats.contains("  generated "), "frame generation runs");
+    // the developer keys write files only when asked for at the start
+    let clips = crate::settings::data_dir().join("clips");
+    let files = || std::fs::read_dir(&clips).map_or(0, |d| d.count());
+    t.key(VK_F9);
+    t.key(VK_F10);
+    sleep_ms(500);
+    t.c.check(files() == 0, "F9 and F10 do nothing without --dev");
+    clip_grab::DEV.store(true, Release);
+    sleep_ms(300);
+    t.key(VK_F9);
+    t.key(VK_F10);
+    sleep_ms(1500);
+    t.c.check(files() > 1, format!("with it they write their files ({})", files()));
+    clip_grab::DEV.store(false, Release);
+    let _ = std::fs::remove_dir_all(&clips);
     // the compare key does not touch the pacing
     let lag = |stats: &str| stats.split("   delay ").nth(1).and_then(|s| s.split(' ').next()?.parse::<f64>().ok()).unwrap_or(f64::NAN);
     t.key(VK_B);

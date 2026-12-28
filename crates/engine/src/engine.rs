@@ -697,6 +697,7 @@ impl Window {
             Action::Escape | Action::Quit => self.close(),
             Action::EditMasks => self.toggle_masks(),
             Action::OpenSettings => self.sh.send(Event::OpenSettings),
+            Action::SaveClip | Action::DumpFrames if !clip_grab::DEV.load(Acquire) => {}
             Action::SaveClip => clip_grab::save(),
             _ => DUMP.store(1, Release), // DumpFrames: real + generated frames (fg/live.rs)
         }
