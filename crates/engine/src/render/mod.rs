@@ -111,6 +111,8 @@ pub struct Controls {
     pub mask_edit: Mutex<Vec<f32>>,
     overlay: Mutex<overlay::Overlay>,
     target: (AtomicI32, AtomicI32),
+    /// The picture should be drawn again although no new frame came: its text, its settings or its size changed
+    pub redraw: AtomicBool,
     /// Number of the last frame drawn directly (latency marker)
     pub marker_seq: AtomicI64,
 }
@@ -281,8 +283,10 @@ fn constants(dev: &ID3D11Device, size: usize) -> Result<ID3D11Buffer> {
 
 impl Controls {
     pub fn set_target(&self, w: i32, h: i32) {
-        self.target.0.store(w.max(1), Release);
-        self.target.1.store(h.max(1), Release);
+        let (w, h) = (w.max(1), h.max(1));
+        if (self.target.0.swap(w, AcqRel), self.target.1.swap(h, AcqRel)) != (w, h) {
+            self.redraw.store(true, Release);
+        }
     }
 
     /// text "" hides it. dpi_scale: the window's scale (1.5 at 150%) so the text keeps its size. center: a status message
@@ -290,6 +294,7 @@ impl Controls {
     pub fn set_overlay(&self, text: &str, dpi_scale: f32, center: bool) {
         let image = (!text.is_empty()).then(|| crate::gdi::overlay_card(text, dpi_scale, center));
         *lock(&self.overlay) = overlay::Overlay { image, center, dirty: true };
+        self.redraw.store(true, Release);
     }
 }
 
@@ -345,6 +350,7 @@ impl Renderer {
                 mask_edit: Mutex::default(),
                 overlay: Mutex::default(),
                 target: (AtomicI32::new(w), AtomicI32::new(h)),
+                redraw: AtomicBool::new(false),
                 marker_seq: AtomicI64::new(0),
             });
             let mut core = Core {
@@ -559,6 +565,7 @@ impl Core {
     pub fn black(&mut self) -> anyhow::Result<()> {
         self.last = Last::Nothing;
         self.last_present = pacer::now();
+        self.ctl.redraw.store(false, Release);
         self.resize()?;
         self.clear(&self.back());
         self.draw_overlay()?;
@@ -569,6 +576,7 @@ impl Core {
     /// The direct path: a captured frame straight to the screen
     pub fn draw(&mut self, f: &Frame) -> anyhow::Result<()> {
         self.last_present = pacer::now();
+        self.ctl.redraw.store(false, Release);
         self.textures(f)?;
         self.last = Last::Direct { w: f.w, h: f.h, yuy2: f.yuy2 };
         self.resize()?;
@@ -808,6 +816,7 @@ impl Core {
         match self.last {
             Last::Direct { w, h, yuy2 } => {
                 self.last_present = pacer::now();
+                self.ctl.redraw.store(false, Release);
                 self.resize()?;
                 self.direct_blit(&self.back(), (self.bw, self.bh), (w, h), yuy2, self.scaler())?;
                 self.draw_overlay()?;
@@ -822,10 +831,17 @@ impl Core {
         Ok(true)
     }
 
+    /// The idle presenter's turn. changes_only ("Skip repeated frames"): a still picture is presented again only for a
+    /// redraw, once.
+    pub fn idle(&mut self, changes_only: bool) -> anyhow::Result<bool> {
+        Ok((!changes_only || self.ctl.redraw.load(Acquire)) && self.repaint(100.0)?)
+    }
+
     /// Draws a ring image (0..RING-1 real, RING.. in-between) into the back buffer
     pub fn draw_image(&mut self, image: usize) -> anyhow::Result<()> {
         let s = if image < RING { &self.rgb[image] } else { &self.mid[image - RING] };
         let src = s.srv.clone().context("no frame yet")?;
+        self.ctl.redraw.store(false, Release);
         self.last = Last::Image(image);
         self.resize()?;
         let a = Area::fit(self.rw, self.rh, self.bw, self.bh);

@@ -481,16 +481,13 @@ fn target_rect(cfg: &Settings) -> RECT {
 }
 
 /// No new picture for 100 ms (no signal, a stalled card, a paused game): show the last one again at about 30 Hz so the
-/// overlay, status card and setting changes still appear. Never runs while frames arrive (it needs the idle time first),
-/// and not with "Skip repeated frames" (there a still picture is deliberately not presented again).
+/// overlay, status card and setting changes still appear. Never runs while frames arrive (it needs the idle time first).
+/// With "Skip repeated frames" a still picture is deliberately not presented again, except once for every such change.
 fn idle_presenter(sh: &Shared, r: &Renderer) {
     while sh.running() {
         sleep_ms(33);
-        if sh.settings().skip_dupes {
-            continue;
-        }
         if let Some(mut c) = r.try_lock() {
-            let _ = c.repaint(100.0);
+            let _ = c.idle(sh.settings().skip_dupes);
         }
     }
 }
@@ -694,6 +691,23 @@ impl Window {
     /// and its technical detail when stats are on), else the first-run tip, else the stats. Rasterised only when it changes.
     /// Drawn in the picture: a window on top would stop FreeSync.
     fn update_hud(&self) {
+        c.redraw.store(true, Release);
+    }
+
+    /// The right refresh on the chosen monitor, and the window in its place there
+    fn settle(&self, cfg: &Settings, relayout: bool) {
+        let screen = target_screen(&self.sh);
+        match_refresh(cfg, screen.as_ref());
+        if !relayout {
+            return;
+        }
+        self.monitors.replace(display_mode::screens());
+        let (want, mut now) = (target_rect(cfg, screen.as_ref()), RECT::default());
+        let _ = unsafe { GetWindowRect(self.hwnd, &mut now) };
+        if want != now {
+            let (w, h) = (want.right - want.left, want.bottom - want.top);
+            let _ = unsafe { SetWindowPos(self.hwnd, None, want.left, want.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
+        }
         let cfg = self.sh.settings();
         let status = lock(&self.sh.status).clone();
         let stats = if cfg.stats { lock(&self.sh.stats).clone() } else { String::new() };
@@ -785,6 +799,7 @@ impl Window {
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
     }
 }
+        self.r.ctl.redraw.store(true, Release);
 
 #[cfg(test)]
 mod tests {

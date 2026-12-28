@@ -247,4 +247,22 @@ fn idle_test() -> anyhow::Result<i32> {
         c.check(!r.lock().repaint(20.0)?, format!("scaler {scaler}: and then waits again"));
     }
     Ok(c.result("idletest"))
+    // "Skip repeated frames": a still picture stays as it is, a change shows once
+    r.lock().draw(&frame)?;
+    sleep_ms(120);
+    c.check(!r.lock().idle(true)?, "skip repeats: a still picture is not presented again");
+    let changes: [(&str, &dyn Fn()); 3] = [
+        ("a new text", &|| r.ctl.set_overlay("Waiting for a signal", 1.0, true)),
+        ("a new size", &|| r.ctl.set_target(480, 270)),
+        ("a changed setting", &|| r.ctl.redraw.store(true, Release)),
+    ];
+    for (what, change) in changes {
+        change();
+        sleep_ms(120);
+        let once = r.lock().idle(true)?;
+        sleep_ms(120);
+        let twice = r.lock().idle(true)?;
+        c.check(once && !twice, format!("skip repeats: {what} is shown, once"));
+    }
+    c.check(r.lock().idle(false)?, "without it the still picture is presented again");
 }
