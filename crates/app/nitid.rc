@@ -1,0 +1,23 @@
+1 ICON "../../app.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,5,0,0
+PRODUCTVERSION 0,5,0,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "Nitid"
+      VALUE "FileVersion", "0.5.0"
+      VALUE "InternalName", "Nitid"
+      VALUE "OriginalFilename", "Nitid.exe"
+      VALUE "ProductName", "Nitid"
+      VALUE "ProductVersion", "0.5.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

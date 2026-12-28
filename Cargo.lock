@@ -2710,10 +2710,14 @@ name = "nitid"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "futures",
  "gpui",
  "gpui_platform",
  "nitid-engine",
+ "png",
+ "raw-window-handle",
+ "windows",
 ]
 
 [[package]]
