@@ -8,7 +8,7 @@ Unofficial. Not affiliated with or endorsed by Elgato or Corsair.
 
 ## Download
 
-Get `Nitid-win-x64.zip` from the [latest release](https://github.com/CyberKird/nitid/releases/latest), unzip it anywhere and run `Nitid.exe`. No installer and no .NET needed. Keep the `models` folder next to the exe (only frame generation uses it). You still need the Elgato driver for your card.
+Get `Nitid-win-x64.zip` from the [latest release](https://github.com/CyberKird/nitid/releases/latest), unzip it anywhere and run `Nitid.exe`. No installer and no .NET needed. Keep the files that come with the exe next to it, including the `models` folder. You still need the Elgato driver for your card.
 
 Windows may show a SmartScreen warning because the exe is not code-signed. The release has a `.sha256` file to check the download.
 
@@ -53,12 +53,16 @@ Right click opens the same options as a menu. Settings are stored in `%APPDATA%\
 
 ## Build
 
-Needs the .NET 8 SDK on Windows and the Elgato driver for your card.
+Windows 10 or 11, the Rust toolchain named in `rust-toolchain.toml` (rustup installs it by itself) and the MSVC build tools. The two ONNX Runtime DLLs are taken from the NuGet cache, so these packages must be there once: `Microsoft.ML.OnnxRuntime.DirectML` 1.24.4 and `Microsoft.AI.DirectML` 1.15.4.
 
 ```
-dotnet build -c Release
+cargo build --release
 ```
+
+`tools/package.ps1` puts the release zip together.
+
+Versions up to 0.4.2 were written in C#; their source is at the `v0.4.2` tag.
 
 ## License
 
-[GPL-3.0-or-later](LICENSE). Uses [Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows), [NAudio](https://github.com/naudio/NAudio) and [ONNX Runtime](https://github.com/microsoft/onnxruntime), all MIT. The frame generation model is [RIFE](https://github.com/hzwer/Practical-RIFE) 4.22 lite (MIT), exported to ONNX.
+[GPL-3.0-or-later](LICENSE). The interface uses [GPUI](https://github.com/zed-industries/gpui) (Apache 2.0, with changes, in `vendor/gpui`) and the Chivo font (SIL OFL 1.1). Frame generation runs on [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT) with Microsoft DirectML. The model is [RIFE](https://github.com/hzwer/Practical-RIFE) 4.22 lite (MIT), exported to ONNX. See [NOTICE](NOTICE).

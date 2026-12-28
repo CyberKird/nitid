@@ -23,10 +23,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-AI 2x scaler (cnn/cnn.weights, RendererCnn.cs)
+AI 2x scaler (cnn/cnn.weights, crates/engine/src/render/cnn.rs)
 Own network and weights, trained with tools/srtrain on CC0 images from Poly Haven
-(https://polyhaven.com, public domain) and synthetic text. No third-party code or weights.
-FSRCNNX (igv/FSRCNN-TensorFlow) was not used: it is GPL-3.0.
+(https://polyhaven.com, public domain) and synthetic text, then fine-tuned on brightness-only frames captured
+from GTA 6 gameplay (the game belongs to Rockstar Games; no image from it is part of this repository or of
+the release). No third-party code or weights. FSRCNNX (igv/FSRCNN-TensorFlow) was not used: it is GPL-3.0.
 
 Font of the settings window and the menu: Chivo (crates/app/assets/fonts), Copyright 2019 The Chivo Project Authors
 (https://github.com/Omnibus-Type/Chivo), SIL Open Font License 1.1, full text in crates/app/assets/fonts/Chivo-OFL.txt.
@@ -34,3 +35,7 @@ Static weights cut from the variable font; the outlines are unchanged.
 
 The user interface uses GPUI (https://github.com/zed-industries/gpui), Apache License 2.0, with changes
 (vendor/gpui, licence in vendor/gpui/LICENSE-APACHE).
+
+The release package also carries these binaries, with their licence texts in its licenses folder:
+ONNX Runtime 1.24.4 (MIT, https://github.com/microsoft/onnxruntime), Microsoft DirectML 1.15.4 and the
+Microsoft Visual C++ runtime files, redistributed under Microsoft's licence terms.
