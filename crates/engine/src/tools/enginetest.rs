@@ -48,6 +48,15 @@ impl Test {
         let told = matches!(self.event(), Some(Event::SettingsChanged(s)) if ok(&s));
         self.c.check(told && ok(&self.sh.settings()), what);
     }
+    fn wait_original(&self, on: bool) -> bool {
+        for _ in 0..100 {
+            if self.sh.original() == on {
+                return true;
+            }
+            sleep_ms(10);
+        }
+        false
+    }
     fn wait(&self, s: u64, ready: impl Fn(&str, &str) -> bool) -> (String, String) {
         for _ in 0..s * 20 {
             let (status, stats) = self.sh.texts();
@@ -94,6 +103,17 @@ pub fn run(clip: &Path) -> anyhow::Result<i32> {
     t.changes(VK_V, "V turns vsync on", |s| s.vsync);
     t.changes(VK_V, "and off again", |s| !s.vsync);
 
+    // held, B shows the original; let go, or with the focus elsewhere, the picture is back; no setting changes
+    let before = t.sh.settings();
+    for (msg, wp) in [(WM_KEYUP, VK_B.0 as usize), (WM_KILLFOCUS, 0)] {
+        t.key(VK_B);
+        t.key(VK_B); // the key repeats
+        let shown = t.wait_original(true);
+        t.post(msg, wp, 0);
+        t.c.check(shown && t.wait_original(false), "B shows the original while it is held");
+    }
+    t.c.check(*before == *t.sh.settings() && t.rx.try_recv().is_err(), "and no setting has changed");
+
     // masks: M, drag, M
     let (w, h) = {
         let mut r = Default::default();
@@ -120,6 +140,14 @@ pub fn run(clip: &Path) -> anyhow::Result<i32> {
     let (status, stats) = t.sh.texts();
     println!("  {}", stats.replace('\n', "\n  "));
     t.c.check(status.is_empty() && stats.contains("frame gen RIFE 4.22 lite on") && stats.contains("  generated "), "frame generation runs");
+    // the compare key does not touch the pacing
+    let lag = |stats: &str| stats.split("   delay ").nth(1).and_then(|s| s.split(' ').next()?.parse::<f64>().ok()).unwrap_or(f64::NAN);
+    t.key(VK_B);
+    sleep_ms(3000);
+    let held = t.sh.texts().1;
+    t.post(WM_KEYUP, VK_B.0 as usize, 0);
+    let same = (lag(&held) - lag(&stats)).abs() < 5.0;
+    t.c.check(same && held.contains("  generated "), format!("frame generation goes on while B is held (delay {} ms, before {} ms)", lag(&held), lag(&stats)));
     // the graphics device goes away: the picture and frame generation come back by themselves
     for (how, what) in [(1, "the renderer's device"), (2, "the model's device")] {
         let shown = |t: &Test| t.sh.texts().1.contains("  generated ");

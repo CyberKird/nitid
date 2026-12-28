@@ -363,7 +363,7 @@ pub fn sections(gpu: Option<&Gpu>) -> Vec<Section> {
                 row("Sharpen after AI 2x", S(Switch::CnnSharpen), "Adds the sharpening above to AI 2x. Off: only the detail the network adds.", ""),
                 row("Sharp colour edges", S(Switch::ChromaCubic), "Rebuilds the card's half-width colour with a sharper filter (Catmull-Rom) instead of a soft blend. On by default.", ""),
                 row("Reduce capture noise", S(Switch::Denoise), "Calms the card's faint flicker in still areas. Anything that moves passes untouched. On by default.", ""),
-                row("Look", P(Pick::Look), "", "U"),
+                row("Look", P(Pick::Look), "Hold B on the preview to see the original picture.", "U"),
                 row("Look intensity", D(Dial::LookAmount), "How strong the look is. Has no effect when the look is Off.", ""),
                 row("LUT file", P(Pick::Lut), r"Used by the LUT look. Put .cube files in %APPDATA%\Nitid\luts.", ""),
             ],

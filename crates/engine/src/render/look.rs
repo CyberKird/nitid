@@ -70,7 +70,7 @@ impl Core {
     }
 
     pub(super) fn look_active(&self) -> bool {
-        self.look.always || self.look_params()[..3].iter().any(|v| *v > 0.0)
+        self.look.always || !self.ctl.original.load(Acquire) && self.look_params()[..3].iter().any(|v| *v > 0.0)
     }
 
     /// src (rw x rh) through the look; returns what the scaler should read

@@ -34,6 +34,7 @@ Tested with the HD60 S. Cards that appear as a normal Windows camera, like the 4
 | `S` | Cycle scaler |
 | `R` | Cycle sharpening |
 | `U` | Cycle looks |
+| `B` (hold) | The original picture: no look, no sharpening, plain bicubic |
 | `D` | Skip repeated frames |
 | `G` | Frame generation |
 | `A` | Auto (frame generation and rate) |

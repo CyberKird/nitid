@@ -122,6 +122,15 @@ impl Core {
         }
     }
 
+    /// The uploaded frame with the overlay, as draw shows it, read back instead of presented (R10G10B10A2 words)
+    pub fn test_screen(&mut self) -> anyhow::Result<Vec<u8>> {
+        let (fw, fh, yuy2) = self.video;
+        self.resize()?;
+        self.direct_blit(&self.back(), (self.bw, self.bh), (fw, fh), yuy2, self.scaler())?;
+        self.draw_overlay()?;
+        Ok(self.read(&unsafe { self.sc.GetBuffer(0)? })?)
+    }
+
     /// Texels where the look's output differs from its input (source size)
     pub fn test_look_vs_source(&mut self) -> anyhow::Result<usize> {
         let src = self.rgb[self.cur].srv.clone().unwrap();

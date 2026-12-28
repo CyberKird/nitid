@@ -31,10 +31,13 @@ const TITLE: &str = "Nitid";
 /// Posted to the video window: commands are waiting; the text over the picture may have changed
 const WM_COMMANDS: u32 = WM_APP + 1;
 const WM_HUD: u32 = WM_APP + 2;
-/// Timers: hide the cursor, end the welcome tip, the monitors have settled after a change
+/// Timers: hide the cursor, end the welcome tip, the monitors have settled after a change, end a short note
 const T_CURSOR: usize = 1;
 const T_TIP: usize = 2;
 const T_MONITORS: usize = 3;
+const T_NOTE: usize = 4;
+/// Held: the picture as it comes from the card
+const ORIGINAL: VIRTUAL_KEY = VK_B;
 /// The scalers in the order S goes through them: FSR 1 -> AI 2x -> bicubic -> pixel-exact -> bilinear
 const SCALER_ORDER: [i32; 5] = [3, 4, 0, 1, 2];
 
@@ -86,6 +89,8 @@ pub struct Shared {
     /// the frame generation present thread, once it exists
     pub presenter: Mutex<Option<Arc<FgPresenter>>>,
     closed: (Mutex<bool>, Condvar),
+    /// --enginetest: the renderer's controls
+    ctl: Mutex<Option<Arc<crate::render::Controls>>>,
 }
 
 impl Shared {
@@ -106,6 +111,7 @@ impl Shared {
             audio: CardAudio::new(),
             presenter: Mutex::new(None),
             closed: (Mutex::new(false), Condvar::new()),
+            ctl: Mutex::default(),
         }
     }
 
@@ -237,6 +243,11 @@ impl Shared {
         }
     }
 
+    /// --enginetest: the compare key is held
+    pub fn original(&self) -> bool {
+        lock(&self.ctl).as_ref().is_some_and(|c| c.original.load(Acquire))
+    }
+
     /// --enginetest: (status, stats) as they would be drawn
     pub fn texts(&self) -> (String, String) {
         (lock(&self.status).text.clone(), lock(&self.stats).clone())
@@ -337,6 +348,8 @@ struct Window {
     capture: Cell<Option<JoinHandle<()>>>,
     masks: RefCell<MaskEditor>,
     tip: Cell<&'static str>,
+    /// what a key just did, for a moment
+    note: RefCell<String>,
     /// what the overlay was drawn from (centred, dpi, text), to draw it only when it changes
     shown_overlay: RefCell<(bool, u32, String)>,
     title: RefCell<String>,
@@ -417,6 +430,7 @@ fn open(sh: &Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) -> anyhow
         capture: Cell::new(None),
         masks: RefCell::default(),
         tip: Cell::new(if first_run { welcome } else { "" }),
+        note: RefCell::default(),
         shown_overlay: RefCell::default(),
         title: RefCell::new(TITLE.into()),
         cursor_hidden: Cell::new(false),
@@ -432,6 +446,7 @@ fn open(sh: &Arc<Shared>, first_run: bool, clip: Option<Vec<Vec<u8>>>) -> anyhow
     std::thread::Builder::new().name("idle presenter".into()).spawn(move || idle_presenter(&s, &idle))?;
     let (s, capture) = (sh.clone(), std::thread::Builder::new().name("capture".into()));
     if let Some(clip) = clip {
+        *lock(&sh.ctl) = Some(r.ctl.clone());
         win.capture.set(Some(capture.spawn(move || capture::run_clip(s, r, clip))?));
         win.update_hud();
         win.drain();
@@ -548,7 +563,18 @@ impl Window {
             WM_ERASEBKGND => return Some(LRESULT(1)), // the swap chain paints everything
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
-                self.run(action_for(VIRTUAL_KEY(wp.0 as u16), down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU))?);
+                let (key, mods) = (VIRTUAL_KEY(wp.0 as u16), (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU)));
+                if key == ORIGINAL && mods == (false, false, false) {
+                    self.show_original(true);
+                } else {
+                    self.run(action_for(key, mods.0, mods.1, mods.2)?);
+                }
+            }
+            WM_KEYUP | WM_SYSKEYUP if VIRTUAL_KEY(wp.0 as u16) == ORIGINAL => self.show_original(false),
+            // the key is let go in another window: nobody would tell
+            WM_KILLFOCUS => {
+                self.show_original(false);
+                return None;
             }
             // Exclusive fullscreen is dropped whenever the window loses focus (menus, settings, Alt+Tab) and restored on
             // return
@@ -570,6 +596,11 @@ impl Window {
                         self.set_cursor();
                     }
                 }
+            }
+            WM_TIMER if wp.0 == T_NOTE => {
+                let _ = unsafe { KillTimer(Some(self.hwnd), T_NOTE) };
+                self.note.take();
+                self.update_hud();
             }
             WM_TIMER if wp.0 == T_TIP => {
                 let _ = unsafe { KillTimer(Some(self.hwnd), T_TIP) };
@@ -671,6 +702,15 @@ impl Window {
         }
     }
 
+    /// Before / after: the picture without the look, the sharpening and the AI upscale while the key is held. Only the last
+    /// step before the screen changes, so frame generation and the settings do not notice.
+    fn show_original(&self, on: bool) {
+        if self.r.ctl.original.swap(on, AcqRel) != on {
+            self.r.ctl.redraw.store(true, Release);
+            self.update_hud();
+        }
+    }
+
     /// Settings that only the renderer reads
     fn push_picture(&self, cfg: &Settings) {
         let c = &self.r.ctl;
@@ -732,7 +772,8 @@ impl Window {
     }
 
     /// What the picture shows on top: the mask editor's hint, else a problem/status card in the middle (with how to fix it,
-    /// and its technical detail when stats are on), else the first-run tip, else the stats. Rasterised only when it changes.
+    /// and its technical detail when stats are on), else what a key just did, else the first-run tip, else the stats.
+    /// Rasterised only when it changes.
     /// Drawn in the picture: a window on top would stop FreeSync.
     fn update_hud(&self) {
         let cfg = self.sh.settings();
@@ -750,6 +791,10 @@ impl Window {
             };
             let help = if status.help { "\nF2 settings  ·  right-click for the menu" } else { "" };
             format!("{}{detail}{help}", status.text)
+        } else if self.r.ctl.original.load(Acquire) {
+            "Original".into()
+        } else if !self.note.borrow().is_empty() {
+            self.note.borrow().clone()
         } else if !self.tip.get().is_empty() {
             self.tip.get().into()
         } else {

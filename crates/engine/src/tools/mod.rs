@@ -3,6 +3,7 @@
 //!   --gpucheck [--nobox] [--gpu <name>]       can this PC run frame generation, and how fast (gpucheck.rs)
 //!   --scaletest <dir> <name>[,<name>...]      every scaler to 4K, GPU times and PNGs (scaletest.rs)
 //!   --looktest <dir> <names> [x,y,w,h;...]    every look, faithfulness and PNGs (looktest.rs)
+//!   --comparetest [dir]                       the picture while the compare key is held, against plain bicubic (comparetest.rs)
 //!   --fidtest chroma|dn|sr ...                picture fidelity (fidtest.rs)
 //!   --fgtest <dir> <name> [nohud]             one in-between frame against the true one, timing (fgtest.rs)
 //!   --fgsched | --fgquality <dir> | --fghalo <dir> | --fgextra <clip.yuv> [dir] | --fgtestmode <dir>   (harness*.rs)
@@ -16,6 +17,7 @@
 //! Output goes to the console; the app itself has none, so redirect it.
 
 mod audiotest;
+mod comparetest;
 mod enginetest;
 mod fgtest;
 mod fidtest;
@@ -63,6 +65,10 @@ pub fn run(args: &[String]) -> Option<i32> {
         ["--looktest", dir, names, ref rest @ ..] => {
             let crops = rest.first().copied().unwrap_or("");
             Box::new(move || looktest::run(Path::new(dir), names, crops))
+        }
+        ["--comparetest", ref rest @ ..] => {
+            let dir = rest.first().copied();
+            Box::new(move || comparetest::run(dir.map(Path::new)))
         }
         ["--enginetest", clip, ..] => Box::new(move || enginetest::run(Path::new(clip))),
         ["--idletest", ..] => Box::new(idle_test),

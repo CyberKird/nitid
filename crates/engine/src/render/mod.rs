@@ -105,6 +105,9 @@ pub struct Controls {
     pub denoise: AtomicBool,
     pub look: AtomicI32,
     pub look_amount: AtomicF32,
+    /// Shown as it comes from the card while the compare key is held: no look, no sharpening, plain bicubic. The settings
+    /// above stay as they are.
+    pub original: AtomicBool,
     /// Exclusive fullscreen, switched on the capture thread (the driver's frame generation, AFMF on RX 6000, only hooks
     /// exclusive fullscreen)
     pub exclusive: AtomicBool,
@@ -345,6 +348,7 @@ impl Renderer {
             denoise: AtomicBool::new(false),
             look: AtomicI32::new(0),
             look_amount: AtomicF32::zero(),
+            original: AtomicBool::new(false),
             exclusive: AtomicBool::new(false),
             masks: Mutex::default(),
             mask_edit: Mutex::default(),
@@ -709,7 +713,7 @@ impl Core {
     }
 
     fn scaler(&self) -> i32 {
-        self.ctl.scaler.load(Acquire)
+        if self.ctl.original.load(Acquire) { 0 } else { self.ctl.scaler.load(Acquire) }
     }
 
     /// The uploaded frame scaled into the target (of size `to`), letterboxed. FSR, the learned scaler and the looks need
